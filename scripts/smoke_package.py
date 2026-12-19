@@ -121,6 +121,41 @@ def check_sqlite(command, env):
     database.unlink()
 
 
+def check_freebuff(command, env):
+    folder=Path(env['FREEBUFF_HOME'])/'projects'/'Freebuff-Fixture-11111111-2222-3333-4444-555555555555'
+    folder.mkdir(parents=True)
+    database=folder/'desktop-v2.db'
+    now=int(time.time()*1000)
+    with sqlite3.connect(database) as connection:
+        connection.executescript('''
+            CREATE TABLE threads(id TEXT PRIMARY KEY,project_path TEXT,title TEXT,status TEXT,
+                turn_state TEXT,execution_target TEXT,updated_at INTEGER,last_prompt_at INTEGER,
+                last_turn_finished_at INTEGER,last_turn_outcome TEXT,attention_reason TEXT,
+                attention_at INTEGER,turn_alive_at INTEGER,sidebar_archived_at INTEGER,queue_paused INTEGER);
+            CREATE TABLE messages(seq INTEGER PRIMARY KEY AUTOINCREMENT,thread_id TEXT,role TEXT,
+                parts_json TEXT,metrics_json TEXT,ts INTEGER);
+        ''')
+        connection.execute('INSERT INTO threads VALUES(?,?,?,?,?,?,?,?,NULL,NULL,NULL,NULL,NULL,NULL,NULL)',
+                           ('fixture','/tmp/project','Fixture task','open','running','local',now,now))
+        connection.execute('INSERT INTO messages(thread_id,role,parts_json,metrics_json,ts) VALUES(?,?,?,?,?)',
+                           ('fixture','assistant',json.dumps([{'kind':'tool','id':'fixture-call',
+                            'toolName':'run_terminal_command','input':{'command':'private input'},
+                            'status':'running'}]),'{}',now))
+    check=json.loads(subprocess.check_output([*command,'--check'],env=env,timeout=5))
+    assert check['sessions']['freebuff']==1,check
+    settings_path=Path(env['DYNAMICLAKE_PLUGIN_SETTINGS_PATH'])
+    settings_path.write_text(json.dumps({'values':{'showFreebuffActivity':False}}))
+    disabled=json.loads(subprocess.check_output([*command,'--check'],env=env,timeout=5))
+    assert disabled['sessions']['freebuff']==0,disabled
+    settings_path.write_text(json.dumps({'values':{'showFreebuffActivity':True}}))
+    enabled=json.loads(subprocess.check_output([*command,'--check'],env=env,timeout=5))
+    assert enabled['sessions']['freebuff']==1,enabled
+    settings_path.unlink()
+    demo=subprocess.check_output([*command,'--demo-json'],env=env,timeout=5)
+    assert b'private input' not in demo,demo
+    database.unlink()
+
+
 def validate_lake(message):
     """Check layout limits that cause DynamicLake to reject the entire view."""
     def validate(component, depth=1):
@@ -149,6 +184,7 @@ def smoke(archive, architecture):
              'PYTHONHOME':'/nonexistent','PYTHONPATH':'/nonexistent','DYLD_LIBRARY_PATH':'/nonexistent',
              'CODEX_HOME':str(root/'codex'),'CLAUDE_HOME':str(root/'claude'),
              'XDG_DATA_HOME':str(root/'data'),'OPENCODE_DB':str(root/'OpenCode émoi #?.db'),
+             'FREEBUFF_HOME':str(root/'freebuff'),
              'AI_AGENTS_BRIDGE_DIR':str(root/'ipc'),'DYNAMICLAKE_PLUGIN_SETTINGS_PATH':str(settings),
              'DYNAMICLAKE_PLUGIN_FEATURES':'lake,lakeLayout,imageAssets,presentSneakPeek'}
         before=set(package.rglob('*'))
@@ -156,6 +192,7 @@ def smoke(archive, architecture):
         # checks the binary and Rosetta translates its Intel slice.
         assert json.loads(subprocess.check_output([*command,'--check'],env=env,timeout=30))['active']==0
         check_sqlite(command,env)
+        check_freebuff(command,env)
         sessions=root/'codex/sessions';sessions.mkdir(parents=True)
         check_hooks(command,env,executable)
         now=datetime.now(timezone.utc).isoformat()
@@ -199,7 +236,7 @@ def smoke(archive, architecture):
                     clicked=time.monotonic()
                     data=json.dumps(action).encode();peer.sendall(struct.pack('>I',len(data))+data)
                     found=False
-                    for _ in range(8):
+                    for _ in range(12):
                         m=receive()
                         if m['type']=='lake' and m.get('lake',{}).get('content',[{}])[0].get('children',[{},{}])[1].get('text')=='Usage':
                             found=True;break
@@ -217,7 +254,7 @@ def smoke(archive, architecture):
                     scroll=next(item for item in setup['lake']['content'] if item['type']=='scroll')
                     titles=[item['title'] for card in scroll['children'] if card['type']=='vstack'
                             for item in card['children'][0]['children'] if item['type']=='button']
-                    assert titles==['Setup Claude','Setup Codex','Setup OpenCode']
+                    assert titles==['Setup Claude','Setup Codex','Setup OpenCode','Setup Freebuff']
                     assert len(scroll['children'])==len(titles)
                     stream.close()
                     peer.close()

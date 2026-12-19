@@ -4,6 +4,7 @@ from contextlib import closing
 import json
 import os
 from pathlib import Path
+import re
 import sqlite3
 import time
 from urllib.parse import quote_from_bytes
@@ -22,6 +23,14 @@ def obj(line):
         return {}
 
 
+def obj_array(value):
+    try:
+        value = json.loads(value) if isinstance(value, str) else value
+    except (ValueError, TypeError):
+        return []
+    return value if isinstance(value, list) else []
+
+
 def operation(name, inputs):
     """Retain only a basename and factual operation; discard prompts/output/commands."""
     inputs = inputs if isinstance(inputs, dict) else obj(inputs)
@@ -29,11 +38,29 @@ def operation(name, inputs):
     file = short(Path(str(inputs.get('file_path') or inputs.get('path') or inputs.get('filePath') or '')).name, 70)
     labels = {'Read': 'Read file', 'read': 'Read file', 'Edit': 'Edit file', 'edit': 'Edit file',
               'Write': 'Write file', 'write': 'Write file', 'Bash': 'Run command', 'Shell': 'Run command',
-              'shell':'Run command','terminal':'Run command','command':'Run command','exec':'Run command','exec_command': 'Run command', 'shell_command': 'Run command', 'bash': 'Run command',
+              'shell':'Run command','terminal':'Run command','process':'Run command','command':'Run command','exec':'Run command',
+              'exec_command': 'Run command', 'shell_command': 'Run command', 'bash': 'Run command',
+              'run_terminal_command':'Run command',
               'apply_patch': 'Edit files', 'Grep': 'Search code', 'Glob': 'Find files', 'grep': 'Search code',
-              'read_file': 'Read file', 'write_file': 'Write file', 'edit_file': 'Edit file',
-              'list_files':'List files', 'search':'Search code', 'view_image':'Inspect image',
-              'web__run':'Browse web', 'request_user_input_async':'Request input', 'update_plan':'Update plan'}
+              'code_search':'Search code', 'glob':'Find files', 'find_files':'Find files',
+              'read_file': 'Read file', 'read_files': 'Read files', 'write_file': 'Write file',
+              'edit_file': 'Edit file', 'str_replace':'Edit file',
+              'list_files':'List files', 'list_directory':'List files', 'search':'Search code',
+              'view_image':'Inspect image', 'generate_image':'Generate image',
+              'web__run':'Browse web', 'web_search':'Search web', 'read_url':'Read web page',
+              'gravity_index':'Look up service', 'render_ui':'Show UI',
+              'spawn_agents':'Run agents', 'freebuff_projects_subagent':'Run agent',
+              'researcher_web':'Research web', 'freebuff_auditor':'Review work',
+              'load_tools':'Load tools', 'call_tool':'Run tool', 'ask_questions':'Ask user',
+              'request_elevation':'Request access', 'propose_hook':'Propose hook',
+              'connect_integration':'Connect app', 'search_history':'Search history',
+              'read_thread_context':'Read thread', 'cloud_manage_skills':'Manage skills',
+              'cloud_read_skill':'Read skill', 'cloud_read_document':'Read document',
+              'report_project_profile':'Report project', 'report_task_check':'Report task',
+              'browser_logs':'Read browser logs', 'create_plan':'Update plan',
+              'add_subgoal':'Update plan', 'set_output':'Write response',
+              'think_deeply':'Thinking', 'end_turn':'Finish',
+              'request_user_input_async':'Request input', 'update_plan':'Update plan'}
     label = labels.get(name, 'Run tool')
     # No shell preview: arguments can contain secrets even in ordinary builds.
     if file and label in ('Read file', 'Edit file', 'Write file'):
@@ -437,4 +464,420 @@ class OpenCodeProvider:
             self.health='No local database'
         except (sqlite3.Error,OSError,ValueError,TypeError,KeyError):
             self.health='Database unavailable / incompatible'
+        return self.cached
+
+
+class FreebuffProvider:
+    """Read Freebuff Desktop's local thread databases and recent device activity."""
+    key = 'freebuff'
+    capabilities = AgentCapabilities(quota=True)
+    # Freebuff clamps local command timeouts to 300 seconds; allow a margin.
+    OPERATION_TIMEOUT = 330
+    ACTIVITY_GRACE = 180
+    PROMPT_GRACE = 120
+
+    def __init__(self, legacy):
+        self.legacy = legacy
+        self.health = 'Not checked'
+        self.cached = []
+        self.stamp = None
+        self.last_query = 0
+        self.ops_checked = -100.0
+        self.ops_cache = ([], 0.0, False, [])
+
+    def databases(self):
+        override = os.environ.get('FREEBUFF_DB')
+        if override:
+            return [Path(override).expanduser()]
+        root = self.legacy.freebuff_home() / 'projects'
+        try:
+            return sorted(root.glob('*/desktop-v2.db'))[:16]
+        except OSError:
+            return []
+
+    def device_activity(self):
+        now_mono = time.monotonic()
+        if now_mono - self.ops_checked < 1:
+            return self.ops_cache
+        self.ops_checked = now_mono
+        journal = self.legacy.freebuff_home() / 'state.json.device-operations'
+        now = time.time()
+        started = {}
+        results = {}
+        try:
+            for entry in os.scandir(journal):
+                try:
+                    if not entry.is_file():
+                        continue
+                    modified = entry.stat().st_mtime
+                except OSError:
+                    continue
+                if entry.name.endswith('.json'):
+                    results[entry.name[:-5]] = (modified, entry.path)
+                elif entry.name.endswith('.started'):
+                    started[entry.name[:-8]] = modified
+        except OSError:
+            self.ops_cache = ([], 0.0, False, [])
+            return self.ops_cache
+        # Freebuff deletes old result files but keeps their .started markers. Only a
+        # marker newer than the newest result can still be an operation in progress.
+        latest_result = max((modified for modified, _ in results.values()), default=0.0)
+        pending = sorted((modified, key) for key, modified in started.items()
+                         if key not in results and modified >= latest_result
+                         and now - modified <= self.OPERATION_TIMEOUT)
+        running = bool(pending)
+        latest = max([latest_result] + [modified for modified, _ in pending], default=0.0)
+        recent = sorted((modified, key, path) for key, (modified, path) in results.items()
+                        if now - modified <= 600)
+        timed = []
+        hints = []
+        for modified, key, path in recent[-32:]:
+            parsed = self._operation(path)
+            if parsed is None:
+                continue
+            status, label, file_name, added, deleted, hint = parsed
+            if hint:
+                hints.append((modified, hint))
+            timed.append((modified, AgentTaskStep('freebuff-op-' + key, label, status, file_name, added, deleted)))
+        for modified, key in pending:
+            timed.append((modified, AgentTaskStep('freebuff-run-' + key, 'Running tool', 'running')))
+        timed.sort(key=lambda item: item[0])
+        self.ops_cache = ([step for _, step in timed[-8:]], latest, running, hints)
+        return self.ops_cache
+
+    def _operation(self, path):
+        try:
+            with open(path, 'rb') as stream:
+                value = obj(stream.read(131072).decode('utf-8', 'replace'))
+        except (OSError, ValueError):
+            return None
+        if not value:
+            return None
+        if value.get('kind') == 'tool_error':
+            return ('failed', 'Tool failed', '', None, None, None)
+        changes = value.get('changes')
+        if isinstance(changes, list):
+            change = next((item for item in changes if isinstance(item, dict)), None)
+            if change:
+                raw_path = str(change.get('path') or '')
+                file_name = short(Path(raw_path).name, 70)
+                status = str(change.get('status') or '').lower()
+                verb = {'created': 'Write', 'added': 'Write', 'deleted': 'Delete', 'removed': 'Delete'}.get(status, 'Edit')
+                label = (verb + ' ' + file_name).strip() if file_name else verb + ' file'
+                added = change.get('adds') if type(change.get('adds')) is int else None
+                deleted = change.get('dels') if type(change.get('dels')) is int else None
+                return ('completed', label, file_name, added, deleted, raw_path or None)
+        result = None
+        values = value.get('value')
+        if isinstance(values, list):
+            for item in values:
+                if isinstance(item, dict) and isinstance(item.get('value'), dict):
+                    result = item['value']
+                    break
+        if isinstance(result, dict):
+            code = result.get('exitCode', result.get('statusCode'))
+            if 'command' in result or code is not None:
+                failed = type(code) is int and code != 0
+                return ('failed' if failed else 'completed', 'Run command', '', None, None, None)
+            raw_path = str(result.get('file') or result.get('path') or '')
+            file_name = short(Path(raw_path).name, 70)
+            if file_name:
+                return ('completed', 'Edit ' + file_name, file_name, None, None, raw_path or None)
+        return ('completed', 'Run tool', '', None, None, None)
+
+    def _thread_rows(self, con):
+        columns = {r[1] for r in con.execute('PRAGMA table_info(threads)')}
+        if not {'id', 'updated_at'} <= columns:
+            return []
+        wanted = ['id', 'title', 'status', 'turn_state', 'execution_target', 'last_turn_outcome',
+                  'attention_reason', 'attention_at', 'updated_at', 'last_prompt_at',
+                  'last_turn_finished_at', 'turn_alive_at', 'sidebar_archived_at',
+                  'queue_paused', 'project_path']
+        selected = [name for name in wanted if name in columns]
+        clauses = []
+        if 'sidebar_archived_at' in columns:
+            clauses.append('(sidebar_archived_at IS NULL OR sidebar_archived_at = 0)')
+        if 'status' in columns:
+            clauses.append("status = 'open'")
+        query = 'SELECT ' + ','.join(selected) + ' FROM threads'
+        if clauses:
+            query += ' WHERE ' + ' AND '.join(clauses)
+        query += ' ORDER BY updated_at DESC LIMIT 64'
+        try:
+            return con.execute(query).fetchall()
+        except sqlite3.Error:
+            return []
+
+    def _messages(self, con, tables, thread_id):
+        if 'messages' not in tables or not thread_id:
+            return []
+        columns = {r[1] for r in con.execute('PRAGMA table_info(messages)')}
+        if not {'role', 'parts_json'} <= columns:
+            return []
+        wanted = ['role']
+        for name in ('seq', 'ts'):
+            if name in columns:
+                wanted.append(name)
+        wanted.append('substr(parts_json,1,220000) AS parts_json')
+        if 'metrics_json' in columns:
+            wanted.append('substr(metrics_json,1,220000) AS metrics_json')
+        try:
+            rows = con.execute('SELECT ' + ','.join(wanted) + ' FROM messages WHERE thread_id=? '
+                               'ORDER BY ' + ('seq' if 'seq' in columns else 'rowid') + ' DESC LIMIT 12',
+                               (thread_id,)).fetchall()
+        except sqlite3.Error:
+            return []
+        return [dict(row) for row in reversed(rows)]
+
+    def _thread_steps(self, messages):
+        steps = []
+        latest = None
+        latest_ts = 0
+        tokens = None
+        for message in messages:
+            role = message.get('role')
+            ts = message.get('ts') if isinstance(message.get('ts'), (int, float)) else 0
+            latest_ts = max(latest_ts, ts)
+            metrics = obj(message.get('metrics_json') or '{}')
+            for key in ('totalTokens', 'total_tokens', 'total'):
+                value = metrics.get(key)
+                if type(value) is int:
+                    tokens = value
+            nested = metrics.get('tokens')
+            if isinstance(nested, dict) and type(nested.get('total')) is int:
+                tokens = nested['total']
+            for index, part in enumerate(obj_array(message.get('parts_json'))):
+                if not isinstance(part, dict):
+                    continue
+                kind = part.get('kind')
+                if kind == 'tool':
+                    call = str(part.get('id') or f"{message.get('seq', 'm')}:{index}")
+                    label, file_name, added, deleted = operation(
+                        part.get('toolName') or part.get('tool') or part.get('name'), part.get('input'))
+                    raw_status = part.get('status')
+                    if raw_status in ('running', 'streaming', 'in_progress'):
+                        status = 'running'
+                    elif raw_status in ('completed', 'success', 'done'):
+                        status = 'completed'
+                    elif raw_status in ('failed', 'error'):
+                        status = 'failed'
+                    elif part.get('result') is not None:
+                        status = 'observed'
+                    else:
+                        status = 'running' if role == 'assistant' else 'observed'
+                    steps.append(AgentTaskStep('freebuff-msg-' + call, label, status, file_name, added, deleted))
+                    latest = ('tool', status, label)
+                elif kind in ('text', 'reasoning'):
+                    latest = (kind, 'completed', '')
+            if role == 'user':
+                latest = ('user', 'running', '')
+        by_id = {}
+        for step in steps:
+            by_id[step.id] = step
+        return list(by_id.values())[-8:], latest, latest_ts, tokens
+
+    @staticmethod
+    def _phase(part):
+        if not part:
+            return 'running', 'Working'
+        kind, status, label = part
+        if kind == 'tool':
+            if status == 'running':
+                return 'tool', label
+            if status == 'failed':
+                return 'failed', 'Tool failed'
+            return 'thinking', 'Thinking'
+        if kind == 'reasoning':
+            return 'thinking', 'Thinking'
+        if kind == 'text':
+            return 'responding', 'Writing response'
+        return 'running', 'Working'
+
+    @staticmethod
+    def _project_name(folder):
+        try:
+            with open(folder / 'project.json', 'r', encoding='utf-8') as stream:
+                data = obj(stream.read(4096))
+            path = str(data.get('projectPath') or '')
+            if path:
+                name = short(Path(path).name)
+                if name:
+                    return name
+        except (OSError, ValueError, TypeError):
+            pass
+        name = re.sub(r'-[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$', '', folder.name, flags=re.I)
+        return short(name) or 'Project'
+
+    def _read_thread(self, item, active_cloud_id, device_steps, device_latest, device_running, now):
+        row, messages = item['row'], item['messages']
+        thread_id = str(row.get('id') or '')
+        if not thread_id:
+            return None
+        def number(name):
+            value = row.get(name)
+            return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+        updated_ms, prompt_ms = number('updated_at'), number('last_prompt_at')
+        finished_ms, alive_ms = number('last_turn_finished_at'), number('turn_alive_at')
+        updated = max(updated_ms, prompt_ms, finished_ms, alive_ms) / 1000
+        step_list, latest_part, latest_ts, tokens = self._thread_steps(messages)
+        turn_state = str(row.get('turn_state') or '')
+        outcome = str(row.get('last_turn_outcome') or '')
+        attention = row.get('attention_reason')
+        cloud = str(row.get('execution_target') or '') == 'cloud'
+        phase, detail = 'paused', 'Idle'
+        now_ms = now * 1000
+        cloud_active = (cloud and thread_id == active_cloud_id
+                        and (device_running or device_latest > now - self.ACTIVITY_GRACE))
+        prompt_recent = cloud and prompt_ms > now_ms - self.PROMPT_GRACE * 1000
+        if attention:
+            if attention == 'stopped':
+                phase, detail = 'paused', 'Stopped'
+            elif attention == 'failed':
+                phase, detail = 'failed', 'Failed'
+            elif attention == 'question':
+                phase, detail = 'permission', 'Waiting for input'
+            elif attention == 'merge-conflict':
+                phase, detail = 'permission', 'Merge conflict'
+            else:
+                phase, detail = 'permission', 'Needs attention'
+            at = row.get('attention_at')
+            if isinstance(at, (int, float)) and not isinstance(at, bool):
+                updated = max(updated, at / 1000)
+        elif outcome:
+            if outcome == 'completed':
+                phase, detail = 'completed', 'Complete'
+            elif outcome == 'error':
+                phase, detail = 'failed', 'Failed'
+            elif outcome in ('stopped', 'closed'):
+                phase, detail = 'paused', 'Stopped'
+        elif cloud_active:
+            if not step_list:
+                step_list = list(device_steps)
+            last = step_list[-1] if step_list else None
+            if device_running and last and last.status == 'running':
+                phase, detail = 'tool', last.label
+            else:
+                phase, detail = 'running', 'Working'
+            updated = max(updated, now)
+        elif turn_state == 'running':
+            phase, detail = self._phase(latest_part)
+            if alive_ms:
+                updated = max(updated, alive_ms / 1000)
+            if latest_ts:
+                updated = max(updated, latest_ts / 1000)
+        elif prompt_recent:
+            phase, detail = 'running', 'Working'
+            updated = max(updated, now)
+        elif latest_part and latest_part[0] == 'tool' and latest_part[1] == 'running':
+            phase, detail = 'tool', latest_part[2]
+            if latest_ts:
+                updated = max(updated, latest_ts / 1000)
+        project_path = str(row.get('project_path') or '')
+        project = short(Path(project_path).name) if project_path else item['project']
+        if not project:
+            project = item['project'] or 'Project'
+        title = short(row.get('title') or '', 100)
+        if title.lower() in ('', 'new chat', 'new thread'):
+            title = ''
+        turn_id = str(prompt_ms or (thread_id if cloud else updated_ms) or thread_id)
+        return AgentSession(self.key, thread_id, project, phase, detail, updated, step_list[-8:],
+                            tokens, turn_id=turn_id, task=title)
+
+    @staticmethod
+    def _number(data, name):
+        value = data.get(name)
+        return value if isinstance(value, (int, float)) and not isinstance(value, bool) else 0
+
+    def sessions(self):
+        try:
+            databases = self.databases()
+            if not databases:
+                self.health = 'No local database'
+                return []
+            device_steps, device_latest, device_running, hints = self.device_activity()
+            stamp = tuple((str(db), db.stat().st_mtime_ns,
+                           Path(str(db) + '-wal').stat().st_mtime_ns if Path(str(db) + '-wal').exists() else 0)
+                          for db in databases) + (int(device_latest * 1_000_000), int(device_running),
+                                                   len(device_steps), len(hints))
+            if stamp == self.stamp and time.monotonic() - self.last_query < 10:
+                return self.cached
+            now = time.time()
+            now_ms = int(now * 1000)
+            recent_cutoff = now_ms - 600_000
+            cloud_cutoff = now_ms - 6 * 3600_000
+            items = []
+            for db in databases:
+                uri = 'file://' + quote_from_bytes(os.fsencode(db.resolve())) + '?mode=ro'
+                with closing(sqlite3.connect(uri, uri=True, timeout=.1)) as con:
+                    con.row_factory = sqlite3.Row
+                    deadline = time.monotonic() + .25
+                    con.set_progress_handler(lambda: int(time.monotonic() > deadline), 2000)
+                    tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    if 'threads' not in tables:
+                        continue
+                    rows = self._thread_rows(con)
+                    if not rows:
+                        continue
+                    project = self._project_name(db.parent)
+                    for row in rows:
+                        data = dict(row)
+                        cloud = str(data.get('execution_target') or '') == 'cloud'
+                        cutoff = cloud_cutoff if cloud else recent_cutoff
+                        if not (max(self._number(data, 'updated_at'), self._number(data, 'last_prompt_at'),
+                                    self._number(data, 'last_turn_finished_at')) > cutoff
+                                or str(data.get('turn_state') or '') == 'running'
+                                or data.get('attention_reason')):
+                            continue
+                        items.append({'row': data, 'messages': self._messages(con, tables, str(data.get('id') or '')),
+                                      'project': project})
+            cloud_threads = []
+            for item in items:
+                data = item['row']
+                if str(data.get('execution_target') or '') != 'cloud':
+                    continue
+                prompt_ms = self._number(data, 'last_prompt_at')
+                activity = max(self._number(data, 'updated_at'), prompt_ms)
+                cloud_threads.append((activity, prompt_ms, str(data.get('id') or ''),
+                                      str(data.get('project_path') or '')))
+            cloud_threads.sort(reverse=True)
+            active_cloud_id = None
+            for modified, relative in sorted(hints, reverse=True):
+                if modified < now - 600:
+                    continue
+                path = Path(str(relative or ''))
+                if not relative or path.is_absolute() or '..' in path.parts:
+                    continue
+                for exact in (True, False):
+                    for _, _, thread_id, project_path in cloud_threads:
+                        if not project_path:
+                            continue
+                        try:
+                            candidate = Path(project_path) / path
+                            if candidate.exists() if exact else candidate.parent.is_dir():
+                                active_cloud_id = thread_id
+                                break
+                        except OSError:
+                            continue
+                    if active_cloud_id:
+                        break
+                if active_cloud_id:
+                    break
+            if active_cloud_id is None and cloud_threads:
+                active_cloud_id = max(cloud_threads, key=lambda item: (item[0], item[1]))[2]
+            combined = {}
+            for item in items:
+                state = self._read_thread(item, active_cloud_id, device_steps, device_latest, device_running, now)
+                if state is None:
+                    continue
+                previous = combined.get(state.id)
+                if previous is None or state.updated_at > previous.updated_at:
+                    combined[state.id] = state
+            self.cached = sorted(combined.values(), key=lambda s: s.updated_at, reverse=True)[:64]
+            self.stamp, self.last_query = stamp, time.monotonic()
+            self.health = 'SQLite read-only · Freebuff Desktop'
+            return self.cached
+        except FileNotFoundError:
+            self.health = 'No local database'
+        except (sqlite3.Error, OSError, ValueError, TypeError, KeyError):
+            self.health = 'Database unavailable / incompatible'
         return self.cached

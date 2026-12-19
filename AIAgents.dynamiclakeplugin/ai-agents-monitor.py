@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-DynamicLake AI Agents JSON plugin for Codex, Claude, and OpenCode.
+DynamicLake AI Agents JSON plugin for Codex, Claude, OpenCode, and Freebuff.
 
 The plugin reads local agent sessions and sends predefined JSON components
 to DynamicLake.
@@ -70,8 +70,11 @@ class Source:
 CODEX = Source("codex", "Codex", "ai-agents.codex", "terminal.fill", "chatgpt.png")
 CLAUDE = Source("claude", "Claude", "ai-agents.claude", "sparkles", "claude.png")
 OPENCODE = Source("opencode", "OpenCode", "ai-agents.opencode", "chevron.left.forwardslash.chevron.right", "opencode.png")
-SOURCES = (CODEX, CLAUDE, OPENCODE)
+FREEBUFF = Source("freebuff", "Freebuff", "ai-agents.freebuff", "bolt.fill", "freebuff.png")
+SOURCES = (CODEX, CLAUDE, OPENCODE, FREEBUFF)
 ALL_SOURCES = SOURCES
+SOURCE_SETTINGS = {"codex": "showCodexActivity", "claude": "showClaudeActivity",
+                   "opencode": "showOpenCodeActivity", "freebuff": "showFreebuffActivity"}
 
 
 def plugin_settings() -> dict[str, Any]:
@@ -117,13 +120,8 @@ def enabled_sources(values: dict[str, Any] | None = None) -> tuple[Source, ...]:
     values = plugin_settings() if values is None else values
     enabled: list[Source] = []
     for source in SOURCES:
-        if source == OPENCODE:
-            is_enabled = setting_bool("enableOpenCode", env_bool("AI_AGENTS_ENABLE_OPENCODE", True), values)
-        else:
-            # DynamicLake provides native Codex/Claude controls outside the
-            # plugin manifest. Ignore obsolete saved plugin-setting values.
-            is_enabled = env_bool(f"AI_AGENTS_ENABLE_{source.key.upper()}", True)
-        if is_enabled:
+        host_enabled = env_bool(f"AI_AGENTS_ENABLE_{source.key.upper()}", True)
+        if host_enabled and setting_bool(SOURCE_SETTINGS[source.key], True, values):
             enabled.append(source)
     return tuple(enabled)
 
@@ -379,12 +377,16 @@ def source_for_activity_id(activity_id: str) -> Source | None:
 
 def load_latest_state(source: Source) -> AgentState | None:
     try:
+        if source not in enabled_sources():
+            return None
         if source == CODEX:
             return load_codex_state()
         if source == CLAUDE:
             return load_claude_state()
         if source == OPENCODE:
             return load_opencode_state()
+        if source == FREEBUFF:
+            return load_freebuff_state()
         return None
     except FileNotFoundError:
         return None
@@ -804,6 +806,31 @@ def codex_home() -> Path:
 
 def claude_home() -> Path:
     return Path(os.environ.get("CLAUDE_HOME", "~/.claude")).expanduser()
+
+
+def freebuff_home() -> Path:
+    return Path(os.environ.get("FREEBUFF_HOME", "~/.config/freebuff-desktop")).expanduser()
+
+
+def load_freebuff_state() -> AgentState:
+    from agent_providers import FreebuffProvider
+    states = FreebuffProvider(sys.modules[__name__]).sessions()
+    if not states:
+        raise FileNotFoundError("No Freebuff sessions found")
+    state = states[0]
+    return AgentState(
+        session_id=state.id,
+        title=display_title(state.task, state.project, "Freebuff"),
+        project_name=state.project,
+        project_path=None,
+        phase=state.phase,
+        detail=state.detail,
+        last_tool_name=state.steps[-1].label if state.steps else None,
+        input_tokens=0,
+        output_tokens=0,
+        total_tokens=state.tokens or 0,
+        updated_at=datetime.fromtimestamp(state.updated_at, timezone.utc),
+    )
 
 
 def newest_jsonl(root: Path) -> Path:

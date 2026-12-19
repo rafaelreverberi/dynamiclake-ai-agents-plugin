@@ -10,7 +10,7 @@ import time
 from agent_bridge import HookBridge
 from agent_models import AgentCapabilities, identity
 from agent_presentation import Presentation
-from agent_providers import LocalJSONLProvider, OpenCodeProvider
+from agent_providers import FreebuffProvider, LocalJSONLProvider, OpenCodeProvider
 from agent_usage import UsageMonitor
 from agent_setup import SetupService
 from agent_paths import package_root
@@ -21,6 +21,7 @@ def settings(legacy):
     for key,default in [('enableHooks',True),('interactiveApprovals',False),
                         ('hideFileNames',False),('hideProjectNames',False),('enableUsageTracking',True),
                         ('hideSetupButton',False),('alwaysShowUsage',False),
+                        ('showCodexActivity',True),('showClaudeActivity',True),('showOpenCodeActivity',True),('showFreebuffActivity',True),
                         ('codexApprovals',False),
                         ('showTaskSteps',True),('showToolDescriptions',True),('notifyCompletion',True),
                         ('notifyPermissions',True),('notifyErrors',True),('showAgentLogos',False),('enableNotifications',True)]:
@@ -34,7 +35,8 @@ class ProviderRegistry:
     def __init__(self, legacy):
         self.legacy = legacy
         self.providers = [LocalJSONLProvider('codex',legacy.codex_home()/'sessions',legacy),
-                          LocalJSONLProvider('claude',legacy.claude_home()/'projects',legacy),OpenCodeProvider(legacy)]
+                          LocalJSONLProvider('claude',legacy.claude_home()/'projects',legacy),OpenCodeProvider(legacy),
+                          FreebuffProvider(legacy)]
         self.health = {}
 
     def collect(self, values):
@@ -63,10 +65,10 @@ class Controller:
         self.usage = UsageMonitor()
         self.setup=SetupService()
         self.values = settings(legacy)
-        self.bridge = HookBridge(lambda: self.connected and self.values.get('enableHooks',True) and self.values.get('interactiveApprovals',False) and self.legacy.env_bool('AI_AGENTS_ENABLE_CLAUDE',True) and 'lakeLayout' in self.presentation.features,
-            usage_enabled=lambda:self.values.get('enableUsageTracking',True) and self.legacy.env_bool('AI_AGENTS_ENABLE_CLAUDE',True),
-            events_enabled=lambda:self.values.get('enableHooks',True),
-            codex_approvals=lambda:self.connected and self.values.get('codexApprovals',False) and self.legacy.env_bool('AI_AGENTS_ENABLE_CODEX',True) and 'lakeLayout' in self.presentation.features)
+        self.bridge = HookBridge(lambda: self.connected and self.values.get('enableHooks',True) and self.values.get('interactiveApprovals',False) and self.values.get('showClaudeActivity',True) and self.legacy.env_bool('AI_AGENTS_ENABLE_CLAUDE',True) and 'lakeLayout' in self.presentation.features,
+            usage_enabled=lambda:self.values.get('enableUsageTracking',True) and self.values.get('showClaudeActivity',True) and self.legacy.env_bool('AI_AGENTS_ENABLE_CLAUDE',True),
+            events_enabled=lambda:self.values.get('enableHooks',True) and self.values.get('showClaudeActivity',True) and self.legacy.env_bool('AI_AGENTS_ENABLE_CLAUDE',True),
+            codex_approvals=lambda:self.connected and self.values.get('codexApprovals',False) and self.values.get('showCodexActivity',True) and self.legacy.env_bool('AI_AGENTS_ENABLE_CODEX',True) and 'lakeLayout' in self.presentation.features)
         self.published = {}
         self.phases = {}
         self.dismissed = {}
@@ -78,12 +80,22 @@ class Controller:
         self.connected = False
         self.reconciled = False
 
+    def enabled(self):
+        return {s.key for s in self.legacy.enabled_sources(self.values)}
+
     def refresh_sources(self):
         self.values = settings(self.legacy)
+        enabled = self.enabled()
+        if self.presentation.setup_provider not in enabled:
+            self.presentation.setup_provider = None
+            self.setup.pending = None
+        if self.presentation.usage_provider not in enabled:
+            self.presentation.usage_provider = None
         if self.values['hideSetupButton'] and self.presentation.page=='setup':
             self.presentation.page='progress'
             self.setup.pending=None
-        hooks = any(self.values[key] for key in ('enableHooks','enableUsageTracking','codexApprovals'))
+        hooks = (('claude' in enabled and (self.values['enableHooks'] or self.values['enableUsageTracking']))
+                 or ('codex' in enabled and self.values['codexApprovals']))
         if hooks and not self.bridge.server and time.monotonic() >= self.retry_bridge_at:
             try:
                 self.bridge.start()
@@ -96,7 +108,6 @@ class Controller:
             if not self.bridge.approval_enabled(provider):
                 self.bridge.cancel_permissions(provider)
         current = self.registry.collect(self.values)
-        enabled = {s.key for s in self.legacy.enabled_sources(self.values)}
         for s in self.bridge.drain():
             if s.provider in enabled:
                 previous = current.get(s.activity_id)
@@ -136,8 +147,9 @@ class Controller:
                 self.published[key]=signature
             self.phases[key]=phase_key
         self.phases = {k:v for k,v in self.phases.items() if k in self.sessions}
-        self.usage.refresh(self.values['enableUsageTracking'])
-        if not self.values['enableUsageTracking']:self.bridge.usage=[]
+        self.usage.refresh(self.values['enableUsageTracking'], providers=enabled)
+        if not self.values['enableUsageTracking'] or 'claude' not in enabled:
+            self.bridge.usage=[]
         self.publish_lake()
 
     def number(self, key, default, minimum, maximum):
@@ -147,20 +159,25 @@ class Controller:
         return default
 
     def capabilities(self):
-        return {
+        enabled = self.enabled()
+        capabilities = {
             'codex': AgentCapabilities(quota=True,permissions=bool(self.bridge.server and self.bridge.codex_approvals())),
             'claude': AgentCapabilities(quota=True,permissions=bool(self.bridge.server and self.bridge.approvals())),
             'opencode': AgentCapabilities(quota=True),
+            'freebuff': AgentCapabilities(quota=True),
         }
+        return {key: value for key, value in capabilities.items() if key in enabled}
 
     def publish_lake(self):
         if 'lake' not in self.presentation.features:
             return
         health={'usage':dict(self.usage.status),'notice':self.notice}
         if self.presentation.page=='setup':health['setup']=self.setup.view()
-        visible=[state for key,state in self.sessions.items() if self.dismissed.get(key)!=(state.turn_id or state.id) or state.permission_id]
-        usage=self.usage.snapshots+self.bridge.usage if self.values['enableUsageTracking'] else []
-        msg = self.presentation.lake(visible,self.bridge.permissions(),usage,health,self.values,self.client.send)
+        enabled = self.enabled()
+        visible=[state for key,state in self.sessions.items() if state.provider in enabled and (self.dismissed.get(key)!=(state.turn_id or state.id) or state.permission_id)]
+        usage=[u for u in (self.usage.snapshots+self.bridge.usage) if u.provider in enabled] if self.values['enableUsageTracking'] else []
+        permissions=[p for p in self.bridge.permissions() if p.provider in enabled]
+        msg = self.presentation.lake(visible,permissions,usage,health,self.values,self.client.send)
         sig = json.dumps(msg,sort_keys=True)
         if sig != self.lake_signature:
             self.client.send(msg)
@@ -207,6 +224,8 @@ class Controller:
             elif surface == 'lake' and activity == 'lake':
                 render=True
                 verb,_,value = action.partition(':')
+                enabled = self.enabled()
+                permission_ids = {p.id for p in self.bridge.permissions() if p.provider in enabled}
                 if self.values['hideSetupButton'] and (verb.startswith('setup') or (verb=='tab' and value=='setup')):
                     continue
                 if verb == 'tab' and value in ('progress','usage','setup'):
@@ -221,27 +240,29 @@ class Controller:
                         self.presentation.page='progress'
                 elif verb=='window' and value in ('5-hour','weekly','monthly'):
                     self.presentation.quota_window=value
-                elif verb=='quota' and value in ('claude','codex'):
+                elif verb=='quota' and value in ('claude','codex','freebuff') and value in enabled:
                     self.presentation.usage_provider=None if self.presentation.usage_provider==value else value
-                elif verb=='setup-provider' and value in ('all','claude','codex','opencode'):
+                elif verb=='setup-provider' and (value=='all' or value in enabled):
                     self.presentation.page='setup'
                     self.presentation.setup_provider=None if value=='all' else value
                     self.setup.pending=None;self.notice=''
-                elif verb=='setup' and self.presentation.page=='setup':
+                elif verb=='setup' and self.presentation.page=='setup' and self.presentation.setup_provider in enabled:
                     if value=='cancel':self.setup.pending=None
                     else:self.setup.preview(value)
-                elif verb=='setup-confirm' and self.presentation.page=='setup':
+                elif verb=='setup-confirm' and self.presentation.page=='setup' and self.presentation.setup_provider in enabled:
                     self.setup.confirm(value)
-                elif verb=='check' and value in ('codex','opencode'):
-                    if self.values.get('enableUsageTracking',True):self.usage.refresh(True,force=True,provider=value)
+                elif verb=='check' and value in ('codex','opencode') and value in enabled:
+                    if self.values.get('enableUsageTracking',True):self.usage.refresh(True,force=True,provider=value,providers=enabled)
                     else:self.notice='Enable Usage & limits in Plugin Settings first.'
-                elif verb=='guide':self.open_guide(value)
-                elif verb=='open-provider' and value in ('codex','opencode'):self.open_agent(value)
+                elif verb=='guide':
+                    guide_provider={'console':'opencode','opencode':'opencode','claude':'claude','freebuff':'freebuff'}.get(value)
+                    if value=='local' or guide_provider in enabled:self.open_guide(value)
+                elif verb=='open-provider' and value in ('codex','opencode','freebuff') and value in enabled:self.open_agent(value)
                 elif verb=='session' and value in self.sessions:
                     self.presentation.page,self.presentation.selected='progress',value
-                elif verb == 'permission' and value in {p.id for p in self.bridge.permissions()}:
+                elif verb == 'permission' and value in permission_ids:
                     self.presentation.page,self.presentation.permission_id = 'permission',value
-                elif verb in ('allow','deny') and self.presentation.page == 'permission' and self.presentation.permission_id == value:
+                elif verb in ('allow','deny') and self.presentation.page == 'permission' and self.presentation.permission_id == value and value in permission_ids:
                     ok = self.bridge.decide(value,verb)
                     self.notice = 'Decision queued; awaiting agent confirmation' if ok else 'Request expired or unavailable'
                     self.presentation.page = 'progress'
@@ -253,7 +274,7 @@ class Controller:
         if render:self.publish_lake()
 
     def open_guide(self,key):
-        links={'console':'https://opencode.ai/console','opencode':'https://opencode.ai/docs/console/go','claude':'https://code.claude.com/docs/en/statusline'}
+        links={'console':'https://opencode.ai/console','opencode':'https://opencode.ai/docs/console/go','claude':'https://code.claude.com/docs/en/statusline','freebuff':'https://docs.freebuff.page/plans-and-allowances/'}
         target=links.get(key)
         if key=='local':
             guide=package_root()/'docs/SETUP.md'
@@ -264,7 +285,7 @@ class Controller:
             except (OSError,subprocess.TimeoutExpired):self.notice='Open the setup guide from the package README.'
 
     def open_agent(self, provider):
-        bundles = {'codex':'com.openai.codex','opencode':'ai.opencode.desktop'}
+        bundles = {'codex':'com.openai.codex','opencode':'ai.opencode.desktop','freebuff':'com.freebuff.desktop'}
         # CLI sessions may live in any terminal. Do not guess a terminal/session or execute a command.
         bundle = bundles.get(provider)
         if not bundle:

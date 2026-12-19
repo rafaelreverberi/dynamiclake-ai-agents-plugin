@@ -1,5 +1,47 @@
 # Validation
 
+## 2.2.1 checks
+
+- `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`: **113 tests
+  passed**, including one-row large Usage layout for all four and fewer agents in
+  both windows, unchanged Glance layout, and Freebuff tests for pending versus
+  pruned `.started` markers, a still-running 250-second command, expired
+  abandoned markers, recent prompts, activity grace expiry, preferring explicit
+  project hints and no longer marking recent metadata on idle threads as working.
+- A live read-only probe against the installed Freebuff data confirmed that old
+  `.json` results are pruned while `.started` markers remain, and that cloud
+  `updated_at` does not update during local tool calls. The adapter reported the
+  currently running operation as **Running tool** and kept unrelated cloud
+  threads idle.
+- The packaged release build and ZIP smoke test were rerun for 2.2.1 on both
+  binary slices.
+
+## 2.2.0 checks
+
+- `PYTHONDONTWRITEBYTECODE=1 python3 -m unittest discover -s tests`: **108 tests
+  passed**, including per-agent switch/default checks, registry/usage/callback
+  exclusion, disabled-provider setup filtering, dynamic Usage and Glance layouts
+  for four, three, two, one and zero agents, 2×2 layout in the 5-hour and weekly
+  windows, and the no-agents state.
+- `python3 AIAgents.dynamiclakeplugin/ai-agents-monitor.py --check` with a
+  temporary settings file read the real local metadata read-only: all agents on
+  reported 4 Freebuff sessions; **Show Freebuff activity** off reported 0; all four
+  switches off reported 0; Freebuff only reported 4. No private data was printed.
+- The packaged release build and ZIP smoke test were rerun for 2.2.0, including
+  the settings-file Freebuff on/off check and both binary slices.
+
+## 2.1.0 checks
+
+- `python3 -m unittest discover -s tests`: **104 tests passed**, including new
+  Freebuff fixtures for local and cloud threads, private tool steps, outcomes,
+  attention, project-hint attribution, missing databases, the **Unlimited**
+  usage tile, setup cards, callbacks and the **Freebuff monitoring** switch.
+- `python3 AIAgents.dynamiclakeplugin/ai-agents-monitor.py --check` read the real
+  local Freebuff database read-only and printed provider counts only.
+- The packaged release build and ZIP smoke test were not rerun for 2.1.0; the
+  release builder and smoke test assertions were updated for four providers and
+  a synthetic Freebuff database.
+
 ## 2.0.2 release checks
 
 The release builder runs the source test suite and launches the executable from

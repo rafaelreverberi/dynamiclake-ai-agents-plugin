@@ -1,4 +1,4 @@
-# Release review — 2.0.2
+# Release review — 2.2.1
 
 GitHub Releases distributes the ZIP for local installation in DynamicLake.
 DynamicLake Market has its own submission and review process.
@@ -12,7 +12,7 @@ verify the Intel slice. These are build and test requirements only.
 ```sh
 PYTHONDONTWRITEBYTECODE=1 python3 scripts/build_release.py
 cd dist
-shasum -a 256 -c AI-Agents-2.0.2.zip.sha256
+shasum -a 256 -c AI-Agents-2.2.1.zip.sha256
 ```
 
 The builder checks the CPython source checksum and uses pinned, hash-verified
@@ -25,8 +25,8 @@ copy. CPython and PyInstaller notices are included under `licenses/`.
 
 Unit tests and a smoke test gate the ZIP. The smoke test extracts it through
 macOS, runs it with no Python on PATH and covers old hook upgrades, hook protocol
-and fallback, OpenCode SQLite, branding assets, concurrent activities, callbacks,
-privacy, reconnect and graceful shutdown. ZIP members have fixed timestamps and
+and fallback, OpenCode SQLite, Freebuff SQLite/device-operation fixtures, branding
+assets, concurrent activities, callbacks, privacy, reconnect and graceful shutdown. ZIP members have fixed timestamps and
 sorted names. Compiler, SDK and compression versions can change the bytes.
 The local binaries use ad-hoc signatures; the DynamicLake catalog signature
 and publication are handled by the Market.
@@ -42,7 +42,7 @@ full build on both architectures.
 - Verify the advertised feature environment, manifest, all views/callbacks, older
   feature fallbacks, reconnect and disable/remove behavior in the trusted host.
 - Check notch and pill, dark/light, keyboard/VoiceOver and callback-disabled mode.
-- Verify real concurrent Codex/Claude/OpenCode sessions and new OpenCode Desktop v2 storage.
+- Verify real concurrent Codex/Claude/OpenCode sessions, new OpenCode Desktop v2 storage and Freebuff local and cloud threads.
 - Explicitly install Claude hooks, preserve existing hooks and test real allow,
   deny, native policy interaction, expiry/cancellation and restart cleanup.
 - Confirm monitoring battery/CPU on a large real session tree and long tasks.
@@ -68,6 +68,17 @@ full build on both architectures.
 
 For GitHub releases, retain the identifier and increase the version. Tag the
 tested source, attach the installable ZIP and checksum, and verify the CI run.
+
+Version 2.2.1 adds four per-agent **Show … activity** switches and keeps all
+enabled Usage rings in one row in the large view (including all four in the
+5-hour and weekly windows); Glance keeps 2×2 for four and 2+1 for three. A
+disabled agent is excluded from monitoring, quota reads, setup, approvals,
+callbacks and published payloads; host Codex/Claude monitoring gates still apply.
+Freebuff working state now ignores pruned `.started` markers and raw thread
+metadata recency; cloud threads have no local run status, so a short recent
+activity window remains. Disclose the read-only Freebuff database and
+device-operation reads; no Freebuff sign-in, credential access or orchestrator API
+call is used.
 
 Beta.3 adds a confirmed, reversible Claude setup flow and a read-only OpenCode
 quota operation delegated to the native CLI. Disclose that OpenCode may contact

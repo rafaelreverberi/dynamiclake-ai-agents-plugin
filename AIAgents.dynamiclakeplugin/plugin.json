@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "identifier": "com.dynamiclake.plugins.ai-agents",
   "name": "AI Agents",
-  "version": "2.0.2",
+  "version": "2.2.1",
   "developerName": "Rafael Reverberi",
   "executable": "ai-agents",
   "arguments": [],
@@ -34,12 +34,39 @@
       "systemImage": "gearshape"
     },
     {
-      "id": "enableOpenCode",
+      "id": "showClaudeActivity",
       "type": "switch",
-      "title": "OpenCode monitoring",
-      "description": "Codex and Claude switches remain in DynamicLake’s built-in AI Agents settings.",
+      "title": "Show Claude activity",
+      "description": "Reads local Claude Code sessions and optional hooks. Off excludes Claude from monitoring, usage and setup.",
+      "systemImage": "sparkles",
+      "tint": "indigo",
+      "default": true
+    },
+    {
+      "id": "showCodexActivity",
+      "type": "switch",
+      "title": "Show Codex activity",
+      "description": "Reads local Codex sessions and limits. Off excludes Codex from monitoring, usage, setup and approvals.",
+      "systemImage": "terminal.fill",
+      "tint": "indigo",
+      "default": true
+    },
+    {
+      "id": "showOpenCodeActivity",
+      "type": "switch",
+      "title": "Show OpenCode activity",
+      "description": "Reads local OpenCode sessions and limits. Off excludes OpenCode from monitoring, usage and setup.",
       "systemImage": "terminal",
       "tint": "indigo",
+      "default": true
+    },
+    {
+      "id": "showFreebuffActivity",
+      "type": "switch",
+      "title": "Show Freebuff activity",
+      "description": "Reads Freebuff Desktop’s local sessions and recent tool activity. Off excludes Freebuff from monitoring, usage and setup.",
+      "systemImage": "bolt.fill",
+      "tint": "green",
       "default": true
     },
     {

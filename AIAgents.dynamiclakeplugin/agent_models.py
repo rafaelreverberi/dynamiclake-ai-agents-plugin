@@ -42,13 +42,18 @@ class AgentUsageSnapshot:
     updated_at: float = 0
     source: str = 'Unavailable'
     plan: str | None = None
+    unlimited: bool = False
 
     @property
     def remaining_percent(self):
+        if self.unlimited:
+            return 100
         return None if self.used_percent is None else 100 - self.used_percent
 
     @property
     def stale(self):
+        if self.unlimited:
+            return False
         return not self.updated_at or time.time() - self.updated_at > 600
 
 

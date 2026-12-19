@@ -10,6 +10,7 @@ from pathlib import Path
 from unittest.mock import patch, Mock
 
 PLUGIN = Path(__file__).resolve().parents[1] / 'AIAgents.dynamiclakeplugin' / 'ai-agents-monitor.py'
+os.environ['FREEBUFF_HOME'] = str(Path(tempfile.gettempdir()) / 'dynamiclake-ai-agents-freebuff-test-empty')
 spec = importlib.util.spec_from_file_location('ai_agents_monitor', PLUGIN)
 monitor = importlib.util.module_from_spec(spec)
 sys.modules[spec.name] = monitor
@@ -85,7 +86,7 @@ class MonitorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             settings = Path(directory) / 'settings.json'
             settings.write_text(json.dumps({'values': {'codexLogo': 'ChatGPT'}}))
-            with patch.dict(os.environ, {'DYNAMICLAKE_PLUGIN_SETTINGS_PATH': str(settings), 'AI_AGENTS_ENABLE_CLAUDE': '0', 'AI_AGENTS_ENABLE_OPENCODE': '0'}):
+            with patch.dict(os.environ, {'DYNAMICLAKE_PLUGIN_SETTINGS_PATH': str(settings), 'AI_AGENTS_ENABLE_CLAUDE': '0', 'AI_AGENTS_ENABLE_OPENCODE': '0', 'AI_AGENTS_ENABLE_FREEBUFF': '0'}):
                 plugin = monitor.AgentsJSONPlugin()
                 sent = []
                 plugin.client.send = sent.append
@@ -141,12 +142,13 @@ class MonitorTests(unittest.TestCase):
         state = monitor.AgentState('ses_1', 'Task', 'project', None, 'running', 'Working', None, 0, 0, 0, datetime.now(timezone.utc))
         with tempfile.TemporaryDirectory() as directory:
             settings = Path(directory) / 'settings.json'
-            values = {'enableOpenCode': True}
+            values = {'showOpenCodeActivity': True}
             settings.write_text(json.dumps({'values': values}))
             with patch.dict(os.environ, {
                 'DYNAMICLAKE_PLUGIN_SETTINGS_PATH': str(settings),
                 'AI_AGENTS_ENABLE_CODEX': '0',
                 'AI_AGENTS_ENABLE_CLAUDE': '0',
+                'AI_AGENTS_ENABLE_FREEBUFF': '0',
             }):
                 plugin = monitor.AgentsJSONPlugin()
                 sent = []
@@ -155,24 +157,36 @@ class MonitorTests(unittest.TestCase):
                 plugin.refresh_sources()
                 self.assertEqual([m['type'] for m in sent if m.get('activityID')==normalized.activity_id],['create'])
                 self.assertEqual(load.call_count,1)
-                values['enableOpenCode'] = False
+                values['showOpenCodeActivity'] = False
                 settings.write_text(json.dumps({'values': values}))
                 plugin.refresh_sources()
                 self.assertEqual(load.call_count,1)
-                values['enableOpenCode'] = True
+                values['showOpenCodeActivity'] = True
                 settings.write_text(json.dumps({'values': values}))
                 plugin.refresh_sources()
                 self.assertEqual([m['type'] for m in sent if m.get('activityID')==normalized.activity_id],['create','dismiss','create'])
                 self.assertEqual(load.call_count,2)
 
-    def test_host_codex_claude_controls_ignore_old_duplicate_values(self):
-        values = {'enableCodex': True, 'enableClaude': True, 'enableOpenCode': True}
-        with patch.dict(os.environ, {'AI_AGENTS_ENABLE_CODEX': '0', 'AI_AGENTS_ENABLE_CLAUDE': '0'}):
-            self.assertEqual(monitor.enabled_sources(values), (monitor.OPENCODE,))
-        values['enableCodex'] = False
-        values['enableClaude'] = False
-        with patch.dict(os.environ, {'AI_AGENTS_ENABLE_CODEX': '1', 'AI_AGENTS_ENABLE_CLAUDE': '1'}):
+    def test_activity_switches_cover_all_providers_and_host_controls(self):
+        env_all = {'AI_AGENTS_ENABLE_CODEX': '1', 'AI_AGENTS_ENABLE_CLAUDE': '1',
+                   'AI_AGENTS_ENABLE_OPENCODE': '1', 'AI_AGENTS_ENABLE_FREEBUFF': '1'}
+        with patch.dict(os.environ, env_all):
+            self.assertEqual(monitor.enabled_sources({}), monitor.SOURCES)
+            values = {'showCodexActivity': True, 'showClaudeActivity': True, 'showOpenCodeActivity': True, 'showFreebuffActivity': True}
             self.assertEqual(monitor.enabled_sources(values), monitor.SOURCES)
+            values['showCodexActivity'] = False
+            self.assertEqual(monitor.enabled_sources(values), (monitor.CLAUDE, monitor.OPENCODE, monitor.FREEBUFF))
+            values['showCodexActivity'] = True
+            values['showClaudeActivity'] = False
+            values['showOpenCodeActivity'] = False
+            values['showFreebuffActivity'] = False
+            self.assertEqual(monitor.enabled_sources(values), (monitor.CODEX,))
+        with patch.dict(os.environ, {**env_all, 'AI_AGENTS_ENABLE_CODEX': '0', 'AI_AGENTS_ENABLE_CLAUDE': '0'}):
+            values = {'showCodexActivity': True, 'showClaudeActivity': True, 'showOpenCodeActivity': True, 'showFreebuffActivity': True}
+            self.assertEqual(monitor.enabled_sources(values), (monitor.OPENCODE, monitor.FREEBUFF))
+        with patch.dict(os.environ, {**env_all, 'AI_AGENTS_ENABLE_FREEBUFF': '0'}):
+            self.assertEqual(monitor.enabled_sources({'showFreebuffActivity': True}),
+                             (monitor.CODEX, monitor.CLAUDE, monitor.OPENCODE))
 
     def test_restart_dismisses_orphaned_inactive_activity_once(self):
         old = datetime.now(timezone.utc) - timedelta(minutes=5)

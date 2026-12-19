@@ -222,13 +222,66 @@ class CallbackLayoutTests(unittest.TestCase):
         lakes=[m['lake'] for m in sent if m['type']=='lake']
         self.assertEqual([lake['content'][0]['children'][1]['text'] for lake in lakes],['Usage','Progress','Usage'])
         idle_rows=lakes[0]['glance']['content']
-        self.assertEqual([len(row['children']) for row in idle_rows],[3,4])
+        self.assertEqual([len(row['children']) for row in idle_rows],[5,5])
         tiles=[child for row in idle_rows for child in row['children'] if child['type']=='vstack']
-        self.assertEqual([tile['children'][1]['text'] for tile in tiles],['Codex','Claude','OpenCode'])
-        self.assertEqual([tile['children'][2]['text'] for tile in tiles],['Unavailable','Unavailable','75% left'])
-        self.assertEqual([image['size'] for tile in tiles for image in tile['children'][0]['children']],[38,18]*3)
+        self.assertEqual([tile['children'][1]['text'] for tile in tiles],['Claude','Codex','OpenCode','Freebuff'])
+        self.assertEqual([tile['children'][2]['text'] for tile in tiles],['Unavailable','Unavailable','75% left','Unavailable'])
+        self.assertEqual([image['size'] for tile in tiles for image in tile['children'][0]['children']],[38,18]*4)
         self.assertIn('Running Tasks',json.dumps(lakes[1]['content']))
         self.assertNotIn('Running Tasks',json.dumps(lakes[1]['glance']))
+
+    def test_usage_grid_only_shows_enabled_agents(self):
+        from agent_models import AgentUsageSnapshot
+        now=time.time();usage=[]
+        for provider,label in (('claude','Claude'),('codex','Codex'),('opencode','OpenCode')):
+            for window,used in (('5-hour',20),('Weekly',30)):
+                usage.append(AgentUsageSnapshot(provider,f'{label} · {window}',used,now+3600,now,label))
+        usage.append(AgentUsageSnapshot('freebuff','Session',None,None,now,'Freebuff',unlimited=True))
+        cases=[
+            ({},['Claude','Codex','OpenCode','Freebuff'],[9]),
+            ({'showFreebuffActivity':False},['Claude','Codex','OpenCode'],[7]),
+            ({'showCodexActivity':False,'showOpenCodeActivity':False},['Claude','Freebuff'],[5]),
+            ({'showClaudeActivity':False,'showCodexActivity':False,'showOpenCodeActivity':False},['Freebuff'],[3]),
+            ({'showClaudeActivity':False,'showCodexActivity':False,'showOpenCodeActivity':False,'showFreebuffActivity':False},[],[]),
+        ]
+        with patch.dict(os.environ,{'DYNAMICLAKE_PLUGIN_FEATURES':'lake,lakeLayout'}):
+            for settings,titles,row_lengths in cases:
+                p=Presentation(legacy);p.page='usage'
+                view=p.lake([],[],usage,{},settings,None)
+                rows=[row for row in view['lake']['content'] if row.get('type')=='hstack'
+                      and any(child.get('type')=='vstack' for child in row.get('children',[]))]
+                tiles=[child for row in rows for child in row['children'] if child['type']=='vstack']
+                self.assertEqual([tile['children'][1]['text'] for tile in tiles],titles)
+                self.assertEqual([len(row['children']) for row in rows],row_lengths)
+                glance_rows=view['lake']['glance']['content']
+                glance_tiles=[child for row in glance_rows for child in row['children'] if child['type']=='vstack']
+                self.assertEqual([tile['children'][1]['text'] for tile in glance_tiles],titles)
+                expected_glance={4:[5,5],3:[5,3],2:[5],1:[3],0:[]}[len(titles)]
+                self.assertEqual([len(row['children']) for row in glance_rows],expected_glance)
+                if not titles:
+                    wire=json.dumps(view)
+                    self.assertIn('No agents enabled',wire)
+                    self.assertNotIn('quota:',wire)
+            for window in ('5-hour','weekly'):
+                p=Presentation(legacy);p.page='usage';p.quota_window=window
+                view=p.lake([],[],usage,{}, {},None)
+                rows=[row for row in view['lake']['content'] if row.get('type')=='hstack'
+                      and any(child.get('type')=='vstack' for child in row.get('children',[]))]
+                self.assertEqual([len(row['children']) for row in rows],[9])
+                tiles=[child for row in rows for child in row['children'] if child['type']=='vstack']
+                self.assertEqual(len(tiles),4)
+                self.assertEqual(len({tile['children'][1]['text'] for tile in tiles}),4)
+            p=Presentation(legacy);p.page='setup';p.setup_provider='freebuff'
+            view=p.lake([],[],[],{},{'showFreebuffActivity':False},None)
+            self.assertIsNone(p.setup_provider)
+            self.assertNotIn('Setup Freebuff',json.dumps(view))
+            self.assertNotIn('setup-provider:freebuff',json.dumps(view))
+            p=Presentation(legacy);p.page='usage';p.usage_provider='codex'
+            p.lake([],[],usage,{},{'showCodexActivity':False},None)
+            self.assertIsNone(p.usage_provider)
+            p=Presentation(legacy)
+            self.assertNotIn('Freebuff',p.usage_summary(usage,{'showFreebuffActivity':False}))
+            self.assertIn('Claude',p.usage_summary(usage,{'showFreebuffActivity':False}))
 
     def test_native_settings_defaults(self):
         path=Path(__file__).resolve().parents[1]/'AIAgents.dynamiclakeplugin/plugin.json'
@@ -237,6 +290,10 @@ class CallbackLayoutTests(unittest.TestCase):
         self.assertIn('enableNotifications',settings)
         for key in ('alwaysShowUsage','hideSetupButton','codexApprovals'):
             self.assertIs(settings[key]['default'],False)
+        for key,title in (('showClaudeActivity','Show Claude activity'),('showCodexActivity','Show Codex activity'),
+                          ('showOpenCodeActivity','Show OpenCode activity'),('showFreebuffActivity','Show Freebuff activity')):
+            self.assertEqual(settings[key]['title'],title)
+            self.assertIs(settings[key]['default'],True)
 
 
 if __name__=='__main__':unittest.main()

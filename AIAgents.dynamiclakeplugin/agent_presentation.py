@@ -1,4 +1,4 @@
-"""Two native views: focused progress and three-provider quota rings."""
+"""Two native views: focused progress and provider quota rings."""
 from __future__ import annotations
 import base64
 import hashlib
@@ -9,9 +9,9 @@ from datetime import datetime, timezone
 from agent_models import format_minutes, short
 from agent_artwork import quota_ring
 
-NAMES={'codex':'Codex','claude':'Claude','opencode':'OpenCode'}
-COLORS={'codex':'blue','claude':'orange','opencode':'cyan'}
-SYMBOLS={'codex':'terminal.fill','claude':'sparkles','opencode':'chevron.left.forwardslash.chevron.right'}
+NAMES={'codex':'Codex','claude':'Claude','opencode':'OpenCode','freebuff':'Freebuff'}
+COLORS={'codex':'blue','claude':'orange','opencode':'cyan','freebuff':'green'}
+SYMBOLS={'codex':'terminal.fill','claude':'sparkles','opencode':'chevron.left.forwardslash.chevron.right','freebuff':'bolt.fill'}
 
 
 def text(value,secondary=False,**kw):
@@ -119,11 +119,22 @@ class Presentation:
             if flag and settings.get(flag,True):msg['presentSneakPeek']=8 if permission else 2
         return msg
 
-    def usage_summary(self,usage):
+    def enabled_providers(self,settings=None):
+        try:
+            keys={s.key for s in self.legacy.enabled_sources(settings or {})}
+        except Exception:
+            keys=set(NAMES)
+        return [provider for provider in ('claude','codex','opencode','freebuff') if provider in keys and provider in NAMES]
+
+    def usage_summary(self,usage,settings=None):
+        enabled=self.enabled_providers(settings)
         values=[]
         for provider,name in NAMES.items():
+            if provider not in enabled:continue
             quota=self.quota_choice(provider,usage)
-            if quota:
+            if quota and getattr(quota,'unlimited',False):
+                values.append(f'{name} Unlimited · {quota.window}')
+            elif quota:
                 values.append(f'{name} {quota.remaining_percent:g}% left · {quota.window}')
         return ' / '.join(values) or 'No account limits available'
 
@@ -147,13 +158,19 @@ class Presentation:
         return result
 
     def progress_content(self,s,sessions,permissions,usage,settings,send):
-        if s is None:return [column(image('checkmark.circle','gray',size=32),text('Ready when you are',weight='semibold'),text('Your next agent task appears here.',True),alignment='center',padding=16)]
+        if s is None:
+            if not self.enabled_providers(settings):
+                return [column(image('person.crop.circle.badge.xmark','gray',size=32),text('No agents enabled',weight='semibold'),text('Turn on an agent in Plugin Settings.',True),alignment='center',padding=16)]
+            return [column(image('checkmark.circle','gray',size=32),text('Ready when you are',weight='semibold'),text('Your next agent task appears here.',True),alignment='center',padding=16)]
         accent=COLORS[s.provider]
         task=(s.task or s.project) if not settings.get('hideProjectNames',False) else 'Working on your task'
         identity=row({**self.logo(s.provider,settings,send),'size':32},text(NAMES[s.provider],style='large',weight='bold'),spacing=10)
         summary=[identity]
         quota=self.quota_choice(s.provider,usage)
-        if quota:
+        if quota and getattr(quota,'unlimited',False):
+            summary.append(row(image('gauge',accent,size=15),
+                               text('Unlimited · '+quota.window,True),spacing=6))
+        elif quota:
             stale=' · Last known' if quota.stale else ''
             summary.append(row(image('gauge',accent,size=15),
                                text(f'{quota.remaining_percent:g}% left · {quota.window}{stale}',True),spacing=6))
@@ -195,47 +212,69 @@ class Presentation:
         return '' if settings.get('hideProjectNames',False) else s.task or s.project
 
     def quota_choice(self,provider,usage):
-        windows=[u for u in usage if u.provider==provider and u.used_percent is not None and (u.resets_at is None or u.resets_at>time.time())]
+        windows=[u for u in usage if u.provider==provider and (u.used_percent is not None or getattr(u,'unlimited',False)) and (u.resets_at is None or u.resets_at>time.time())]
         return next((u for u in windows if self.quota_window.lower() in u.window.lower()),windows[0] if windows else None)
 
     def quota_tile(self,provider,usage,settings,send,compact=False):
         quota=self.quota_choice(provider,usage)
-        remaining=quota.remaining_percent if quota else None
-        ring=self.asset('quota-ring-'+provider,quota_ring(provider,round(remaining,1) if quota else None),send)
+        unlimited=bool(quota and getattr(quota,'unlimited',False))
+        remaining=100 if unlimited else (quota.remaining_percent if quota else None)
+        ring=self.asset('quota-ring-'+provider,quota_ring(provider,round(remaining,1) if remaining is not None else None),send)
         ring['size']=38 if compact else 80
         logo={**self.logo(provider,settings,send),'size':18 if compact else 32}
         if not compact:
             action={'actionID':'quota:'+provider,'title':NAMES[provider]+' usage details'}
             ring.update(action)
             logo.update(action)
-        label=f'{remaining:g}% left' if quota else 'Unavailable'
-        if compact and quota and quota.stale:
+        if unlimited:label='Unlimited'
+        elif quota:label=f'{remaining:g}% left'
+        else:label='Unavailable'
+        if compact and quota and quota.stale and not unlimited:
             label+=' · Stale'
         name=text(NAMES[provider],weight='bold')
         if compact:name['style']='compact'
         labels=[name,text(label,True,weight='semibold')]
         if quota and not compact:
             labels.append(text(quota.window.split('·')[-1].strip(),True))
-            if quota.stale:labels.append(text('Stale',True))
+            if quota.stale and not unlimited:labels.append(text('Stale',True))
         return column({'type':'zstack','alignment':'center','children':[ring,logo]},
                       *labels,alignment='center',spacing=2 if compact else 5)
 
+    def usage_layout(self,tiles,compact=False):
+        if not tiles:return []
+        if compact and len(tiles) in (3,4):
+            groups=[tiles[:2],tiles[2:]]
+        else:
+            groups=[tiles]
+        rows=[]
+        for index,group in enumerate(groups):
+            children=[{'type':'spacer'}]
+            for tile in group:children.extend([tile,{'type':'spacer'}])
+            options={'spacing':4 if compact else 12,'alignment':'top'}
+            if not compact:
+                options['padding']={'top':8,'bottom':4} if index==0 or len(groups)==1 else {'bottom':4}
+            rows.append(row(*children,**options))
+        return rows
+
     def glance_usage(self,usage,settings,send):
-        claude,codex,opencode=[self.quota_tile(provider,usage,settings,send,compact=True)
-                               for provider in ('claude','codex','opencode')]
-        return [row({'type':'spacer'},codex,{'type':'spacer'},spacing=4),
-                row({'type':'spacer'},claude,opencode,{'type':'spacer'},alignment='top',spacing=14)]
+        tiles=[self.quota_tile(provider,usage,settings,send,compact=True) for provider in self.enabled_providers(settings)]
+        return self.usage_layout(tiles,compact=True)
 
     def usage_content(self,usage,settings,send):
-        available=[label for label in ('5-hour','weekly','monthly') if any(label in u.window.lower() and (u.resets_at is None or u.resets_at>time.time()) for u in usage)]
+        enabled=self.enabled_providers(settings)
+        enabled_usage=[u for u in usage if u.provider in enabled]
+        available=[label for label in ('5-hour','weekly','monthly') if any(label in u.window.lower() and (u.resets_at is None or u.resets_at>time.time()) for u in enabled_usage)]
         if available and self.quota_window not in available:self.quota_window=available[0]
-        tiles=[self.quota_tile(provider,usage,settings,send) for provider in ('claude','codex','opencode')]
-        content=[row({'type':'spacer'},tiles[0],{'type':'spacer'},tiles[1],{'type':'spacer'},tiles[2],{'type':'spacer'},alignment='top',padding={'top':8,'bottom':4})]
+        tiles=[self.quota_tile(provider,usage,settings,send) for provider in enabled]
+        if tiles:
+            content=self.usage_layout(tiles,compact=False)
+        else:
+            content=[column(image('person.crop.circle.badge.xmark','gray',size=32),text('No agents enabled',weight='semibold'),text('Turn on an agent in Plugin Settings.',True),alignment='center',padding=16)]
         if available:
             controls=[button({'5-hour':'5-hour','weekly':'Weekly','monthly':'Monthly'}[label],'window:'+label,'clock' if label=='5-hour' else 'calendar',
                 'blue' if self.quota_window==label else 'gray',size=24) for label in available]
             if len(controls)>1:content.append(row({'type':'spacer'},*controls,{'type':'spacer'}))
-        elif not settings.get('enableUsageTracking',False):content.append(text('Enable Account usage in Plugin Settings.',True))
+        elif not settings.get('enableUsageTracking',False) and tiles:content.append(text('Enable Account usage in Plugin Settings.',True))
         return content
 
     def copy_lines(self,value):
@@ -244,9 +283,11 @@ class Presentation:
     def setup_content(self,health,settings,send):
         setup=health.get('setup',{})
         usage=health.get('usage',{})
+        enabled=self.enabled_providers(settings)
         provider=self.setup_provider
+        if provider not in enabled:provider=None
         pending=setup.get('pending')
-        if pending:
+        if pending and provider in enabled:
             remove=pending.startswith('remove_')
             codex=pending.endswith('codex_hooks')
             agent='Codex' if codex else 'Claude'
@@ -263,9 +304,11 @@ class Presentation:
             return [text(lines[0],weight='bold'),*self.copy_lines(' '.join(lines[1:])),
                 row(button('Cancel','setup:cancel','xmark'),button('Remove' if remove else 'Connect','setup-confirm:'+pending,'checkmark','blue',role='confirm'))]
         if provider not in NAMES:
+            if not enabled:
+                return [column(image('person.crop.circle.badge.xmark','gray',size=32),text('No agents enabled',weight='semibold'),text('Turn on an agent in Plugin Settings.',True),alignment='center',padding=16)]
             cards=[]
-            descriptions={'claude':'Connect usage and optional activity or approval hooks.','codex':'Check your account limits and configure optional approvals.','opencode':'Read Console and Go limits through OpenCode itself.'}
-            for key in ('claude','codex','opencode'):
+            descriptions={'claude':'Connect usage and optional activity or approval hooks.','codex':'Check your account limits and configure optional approvals.','opencode':'Read Console and Go limits through OpenCode itself.','freebuff':'Read Freebuff Desktop sessions and recent tool activity from local files.'}
+            for key in enabled:
                 cards.append(column(row({**self.logo(key,settings,send),'size':28},text(NAMES[key],weight='bold'),{'type':'spacer'},button('Setup '+NAMES[key],'setup-provider:'+key,'chevron.right',COLORS[key])),text(descriptions[key],True),spacing=4,padding={'bottom':8}))
             return [{'type':'scroll','softFade':'both','children':cards}]
         lines=[];controls=[]
@@ -291,13 +334,17 @@ class Presentation:
             lines+=self.copy_lines('For optional approvals, trust the installed hook in Codex using /hooks, then enable Codex approvals in Plugin Settings.')
             controls.append(button('Remove approval hook' if installed else 'Install approval hook',
                                    'setup:remove_codex_hooks' if installed else 'setup:codex_hooks','hand.raised','blue'))
-        else:
+        elif provider=='opencode':
             lines+=self.copy_lines('A recent OpenCode CLI reads its Console limits using its own sign-in. No API key is requested by this plugin.')
             lines+=self.copy_lines('Free models have daily request limits. Go plans have 5-hour, weekly and monthly allowances; model costs vary.')
             lines+=self.copy_lines('The experimental API returns Go allowances and Console budgets. It may not return free-model daily counters.')
             lines+=self.copy_lines('External providers have their own quotas; they are not an OpenCode Go allowance.')
             lines+=self.copy_lines('Account read: '+usage.get('opencode','Not checked'))
             controls=[button('Check usage','check:opencode','arrow.clockwise','cyan'),button('Open Console','guide:console','globe'),button('Limit guide','guide:opencode','book')]
+        else:
+            lines+=self.copy_lines('Freebuff Desktop is monitored automatically from its local database. No hooks, sign-in or setup steps are needed in this plugin.')
+            lines+=self.copy_lines('Limits: Freebuff includes unlimited messages per session. Daily hour allowances and per-model session limits are managed by Freebuff and are not stored in local files.')
+            controls=[button('Open Freebuff','open-provider:freebuff','arrow.up.forward.app','green'),button('Limit guide','guide:freebuff','book')]
         if not settings.get('enableUsageTracking',False):lines+=self.copy_lines('First enable Usage & limits in Plugin Settings.')
         if provider in ('claude','codex') and provider in (setup.get('last_action') or ''):
             if setup.get('result'):lines+=self.copy_lines(setup['result'])
@@ -315,7 +362,12 @@ class Presentation:
         return components
 
     def lake(self,sessions,permissions,usage,health,settings,send=None):
-        sessions=sorted((s for s in sessions if s.provider in NAMES),key=rank)
+        enabled=self.enabled_providers(settings)
+        sessions=sorted((s for s in sessions if s.provider in NAMES and s.provider in enabled),key=rank)
+        permissions=[p for p in permissions if p.provider in enabled]
+        usage=[u for u in usage if u.provider in enabled]
+        if self.setup_provider not in enabled:self.setup_provider=None
+        if self.usage_provider not in enabled:self.usage_provider=None
         permission=next((p for p in permissions if p.id==self.permission_id),None) if self.page=='permission' else None
         s=self.choose(sessions) if permission is None else None
         page=self.page if self.page in ('usage','setup') else 'progress'
@@ -324,7 +376,7 @@ class Presentation:
         if page=='progress' and not s and not permission and always:page='usage'
         title={'usage':'Usage','setup':'Setup'}.get(page,'Progress')
         if 'lakeLayout' not in self.features:
-            subtitle=self.usage_summary(usage) if page=='usage' else self.detail(s,settings) if s else 'AI Agents'
+            subtitle=self.usage_summary(usage,settings) if page=='usage' else self.detail(s,settings) if s else 'AI Agents'
             return {'schemaVersion':1,'type':'lake','lake':{'title':text(title),'subtitle':text(subtitle)}}
         content=[self.navigation(title,settings)]
         lake={'hideHeader':True,'content':content}
@@ -342,7 +394,14 @@ class Presentation:
             content.extend(self.usage_content(usage,settings,send))
             if self.usage_provider in NAMES:
                 u=self.quota_choice(self.usage_provider,usage)
-                if u:
+                if u and getattr(u,'unlimited',False):
+                    details=[text(NAMES[u.provider]+' · '+u.window,weight='semibold'),
+                             *self.copy_lines('Unlimited messages per session. Daily hour allowances and per-model session limits are managed by Freebuff and are not stored in local files.'),
+                             text('Check limits in Freebuff · Settings → Billing.',True),
+                             button('Limit guide','guide:freebuff','book','green')]
+                    updated=datetime.fromtimestamp(u.updated_at,timezone.utc).astimezone()
+                    details.append(text(u.source+' · '+updated.strftime('%H:%M %Z'),True))
+                elif u:
                     details=[text(NAMES[u.provider]+' · '+u.window,weight='semibold'),text(f'{u.used_percent:g}% used · {u.remaining_percent:g}% left',True)]
                     if u.resets_at:
                         try:
@@ -356,7 +415,7 @@ class Presentation:
                     updated=datetime.fromtimestamp(u.updated_at,timezone.utc).astimezone()
                     details.append(text(u.source+' · '+updated.strftime('%H:%M %Z'),True))
                 else:
-                    explanation={'claude':'Connect the optional Claude usage input to show its limits.','codex':'No quota data is available for this account.','opencode':'No Console limits have been returned. Connect OpenCode Console, then check usage.'}
+                    explanation={'claude':'Connect the optional Claude usage input to show its limits.','codex':'No quota data is available for this account.','opencode':'No Console limits have been returned. Connect OpenCode Console, then check usage.','freebuff':'Freebuff limits are not stored in local files. Freebuff includes unlimited messages per session; daily hours and per-model limits are managed in the app.'}
                     details=[text(NAMES[self.usage_provider],weight='semibold'),*self.copy_lines(explanation[self.usage_provider])]
                     if not settings.get('hideSetupButton'):
                         details.append(button('Setup '+NAMES[self.usage_provider],'setup-provider:'+self.usage_provider,'gearshape',COLORS[self.usage_provider]))

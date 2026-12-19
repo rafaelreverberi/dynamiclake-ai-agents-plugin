@@ -4,7 +4,7 @@ import math
 import struct
 import zlib
 
-PALETTE={'claude':(240,157,99),'codex':(87,159,252),'opencode':(100,181,255)}
+PALETTE={'claude':(240,157,99),'codex':(87,159,252),'opencode':(100,181,255),'freebuff':(109,163,77)}
 
 
 @lru_cache(maxsize=128)

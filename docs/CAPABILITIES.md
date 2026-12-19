@@ -1,33 +1,41 @@
-# Current capabilities — 2.0.2
+# Current capabilities — 2.2.1
 
-Only **Codex, Claude Code and OpenCode** are supported. The interface has two
+Only **Codex, Claude Code, OpenCode and Freebuff** are supported. The interface has two
 primary views, Progress and Usage. Permission review appears only for an actual
 pending supported request. A gear opens user-requested provider setup; there is no general diagnostics screen.
 
-| Capability | Codex | Claude Code | OpenCode |
-| --- | --- | --- | --- |
-| Concurrent monitoring | Incremental JSONL | Incremental JSONL / optional hooks | Legacy and new Desktop v2 SQLite |
-| Tool activity | Calls/results | Tool IDs/results | Old part records, new inline content / session_part |
-| Completion | Explicit turn events | end_turn / Stop | Legacy finish/error and v2 idle outcome |
-| Interactive approval | Opt-in PermissionRequest hook | Opt-in PermissionRequest hook | In OpenCode |
-| Account quota | Official account/rateLimits/read; live read previously succeeded | Official statusLine rate_limits, explicit local collector | Native CLI experimental.usage.limits; Go windows and global monthly budgets |
+| Capability | Codex | Claude Code | OpenCode | Freebuff |
+| --- | --- | --- | --- | --- |
+| Concurrent monitoring | Incremental JSONL | Incremental JSONL / optional hooks | Legacy and new Desktop v2 SQLite | Freebuff Desktop thread SQLite (read-only) and device-operation JSON |
+| Tool activity | Calls/results | Tool IDs/results | Old part records, new inline content / session_part | Message tool parts; recent local device operations |
+| Completion | Explicit turn events | end_turn / Stop | Legacy finish/error and v2 idle outcome | Turn state/outcome and attention reason; cloud metadata recency |
+| Interactive approval | Opt-in PermissionRequest hook | Opt-in PermissionRequest hook | In OpenCode | In Freebuff |
+| Account quota | Official account/rateLimits/read; live read previously succeeded | Official statusLine rate_limits, explicit local collector | Native CLI experimental.usage.limits; Go windows and global monthly budgets | **Unlimited** snapshot; daily hours, wallet and per-model limits stay in Freebuff |
 
 All providers have automated monitoring fixtures. Claude quota collection also has
 a real subprocess/private-socket fixture and non-destructive installer tests. A read-only probe detected the
-installed OpenCode Desktop 2.2.5 v2 schema alongside legacy storage. Native DynamicLake rendering and real Codex and Claude approval prompts still need a trusted installed host.
+installed OpenCode Desktop 2.2.5 v2 schema alongside legacy storage. The real local
+Freebuff database was read read-only during development; cloud-thread attribution
+and limits remain heuristic because Freebuff does not link device operations to a
+thread or store account limits in local files. Native DynamicLake rendering and real Codex and Claude approval prompts still need a trusted installed host.
 
 ## Views
 
 **Progress** shows the selected agent, its task and current action alongside recent
-steps. **Components** shows a compact triangle of agent logos and remaining usage
-when no task is active.
+steps. **Components** shows a compact grid of enabled agent logos and remaining
+usage when no task is active: 2×2 for four agents, 2+1 for three and one row for
+two or one.
 
-**Usage** presents three horizontal rings with actual agent images in their
-centers, provider names and authentic `% left` values. Ring arc length means
+**Usage** presents only enabled agents, with actual agent images in their centers,
+provider names and authentic `% left` values. All enabled rings share one row,
+including all four rings in both the 5-hour and weekly windows. With no agents
+enabled, the view explains how to turn one on. Ring arc length means
 remaining quota, not used quota. A faint empty track plus Unavailable means no
 supported quota data, not zero usage. Available Codex/Claude 5-hour/weekly windows can be
 switched; tap a ring for its source, freshness and reset. Stale values are marked.
-Quota monitoring remains configurable. Codex uses its own authorized CLI login;
+Freebuff shows a full ring and **Unlimited**; its detail view explains that daily
+hours and per-model limits are managed in Freebuff under **Settings → Billing**
+and links to the official limit guide. Quota monitoring remains configurable. Codex uses its own authorized CLI login;
 Claude supplies documented local rate-limit fields without plugin credential access.
 
 **Collapsed and side capsule** always contain the selected agent image, regardless
@@ -48,6 +56,13 @@ existing saved privacy choices remain authoritative. Project/task names can be
 hidden. No prompts, responses, credentials or terminal output appear in normal UI.
 Optional permission review shows the bounded exact tool input locally.
 
+The four **Show Claude activity**, **Show Codex activity**, **Show OpenCode activity**
+and **Show Freebuff activity** switches exclude a disabled agent from monitoring,
+quota reads, setup, approvals, callbacks and published payloads; the host's own
+Codex and Claude monitoring gates still apply. Freebuff cloud threads have no
+local run-status field; the plugin derives **Working** from a pending local
+tool operation, recent tool activity and new prompts, then returns to idle.
+
 Per file provider: at most 64 recent sessions, eight retained steps, bounded head /
 tail reads and incremental append processing. OpenCode supports up to eight local
 channel databases, read-only connections closed after use, WAL-aware cache keys,
@@ -61,9 +76,20 @@ OpenCode Desktop channel databases matching `opencode*.db` are discovered under
 `$XDG_DATA_HOME/opencode` or `~/.local/share/opencode`. Set `OPENCODE_DB` to
 override discovery with a specific database.
 
-No provider hooks/configuration or installed DynamicLake plugin were changed by
-this development work. Source/asset distribution terms and Market acceptance are
-not inferred from automated tests. See RESEARCH.md and RELEASING.md for evidence.
+Freebuff Desktop databases are discovered under
+`~/.config/freebuff-desktop/projects/*/desktop-v2.db`. Set `FREEBUFF_HOME` to
+change the Freebuff config root or `FREEBUFF_DB` to read one database. Connections
+are read-only with a query deadline and WAL-aware cache keys; up to 64 recent
+open threads and the latest 32 device operations within ten minutes are read,
+with eight steps retained. Freebuff has no hook installer and needs no sign-in.
+Cloud threads have no local messages; the newest changed file that exists under a
+cloud thread's `project_path` selects it for recent device activity, with the
+most recently updated cloud thread as fallback. Device operations are global, so
+command-only activity has no project hint.
+
+Freebuff setup only opens the app or its public limit guide. Source/asset
+distribution terms and Market acceptance are not inferred from automated tests.
+See RESEARCH.md and RELEASING.md for evidence.
 
 ## beta.3 feedback changes
 

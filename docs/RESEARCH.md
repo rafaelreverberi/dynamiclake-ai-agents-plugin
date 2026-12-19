@@ -72,10 +72,49 @@ Full Lake rendering therefore remains unverified in the installed host.
 Provider versions may drift. Missing or incompatible files isolate one adapter;
 all other providers continue. No unsupported action is advertised as available.
 
+## Freebuff Desktop local sources (2.1.0, 18 December 2026)
+
+Freebuff Desktop stores each project in
+`~/.config/freebuff-desktop/projects/<slug>/desktop-v2.db`. The `threads` table
+has `id`, `title`, `status`, `turn_state`, `execution_target`, `last_turn_outcome`,
+`attention_reason`, `updated_at`, `last_prompt_at`, `sidebar_archived_at` and
+`project_path`. Local threads store messages/parts in `messages`; tool parts
+with `toolName`, `input`, `status` and `result` provide recent steps. Cloud
+threads have no local messages and keep `turn_state='idle'`, so device activity
+and a recent prompt are the only working signals.
+
+Recent device activity is written to
+`~/.config/freebuff-desktop/state.json.device-operations/` as `<digest>.started`
+and `<digest>.json`. JSON results contain command/stdout/exitCode or file changes
+with `path`, `status`, `adds`, `dels` and `patch`. They do not record a thread ID.
+Freebuff prunes old result files but keeps their `.started` markers (observed on
+18 December 2026: 750 markers and only a few current results). A pending
+operation is therefore only a `.started` marker newer than the newest `.json`
+result. Cloud threads keep `turn_state='idle'`, `last_turn_outcome=null` and
+`last_turn_finished_at=null`; their `updated_at` can change without a run and
+does not change during local tool calls. The provider discards command text,
+stdout and patches, bounds reads to recent results, treats a pending operation
+or recent journal activity (plus a recent prompt) as working, and attributes
+activity to the cloud thread whose `project_path` contains the newest changed
+file (most recently updated or prompted cloud thread as fallback). The real
+local databases were opened with SQLite `mode=ro`; no writes or orchestrator
+calls were made.
+
+Freebuff limits are not stored in these files. The official
+[Plans and allowances](https://docs.freebuff.page/plans-and-allowances/) page
+describes free daily hours by region (30 for the United States; 21 for Germany
+and other listed full-access regions; 12, 5 or 4 for limited regions), paid
+Starter/Plus/Pro daily hours and wallet bonuses, balance in hours/freebucks, and
+per-model hourly prices or daily session limits. The app shows the account's
+balance under **Settings → Billing**. Freebuff advertises unlimited messages per
+session, so the plugin shows an **Unlimited** snapshot and links to that guide
+instead of inventing a percentage. No sign-in, credential store or local
+orchestrator launch token is read.
+
 ## Release questions, not asserted requirements
 
 Market maintainers must confirm acceptance of optional external provider hooks
-and the per-user hook bridge. Version 2.0.2 ships its own Python runtime. Numerical
+and the per-user hook bridge. Version 2.1.0 ships its own Python runtime. Numerical
 battery targets, accessibility acceptance, installed-host behavior on notch/pill
 and light/dark appearance need live testing. See [the source license](../LICENSE.md)
 for permitted use and [the release checklist](../RELEASING.md) for Market distribution.

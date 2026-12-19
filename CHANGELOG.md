@@ -2,6 +2,42 @@
 
 This file records changes to the AI Agents DynamicLake plugin. The package version is defined in `AIAgents.dynamiclakeplugin/plugin.json`.
 
+## 2.2.1 — 2026-12-18
+
+- Fix the large Usage layout. All enabled agents now share one row, including
+  all four rings in both the 5-hour and weekly windows. Glance keeps 2×2 for
+  four agents and 2+1 for three.
+- Improve Freebuff working state. Freebuff deletes old operation result files
+  but keeps their `.started` markers, so old markers no longer keep the plugin
+  on **Working**. Cloud sessions use pending operations, recent tool activity
+  and new prompts; raw thread metadata recency no longer marks idle sessions as
+  working. Project attribution prefers the newest changed file.
+
+## 2.2.0 — 2026-12-18
+
+- Add four per-agent switches in Plugin Settings: **Show Claude activity**,
+  **Show Codex activity**, **Show OpenCode activity** and **Show Freebuff activity**.
+  Turning an agent off excludes it from monitoring, usage, setup, approvals,
+  callbacks and published payloads.
+- Show only enabled agents in the Usage view and Glance. With all four enabled,
+  the large Usage view uses a 2×2 grid in both the 5-hour and weekly windows;
+  with three, two or one agent, the remaining tiles share a single row (Glance
+  uses 2+1 for three agents). With no agents enabled, views show **No agents enabled**.
+
+## 2.1.0 — 2026-12-18
+
+- Add Freebuff Desktop as a fourth monitored agent. The plugin reads local
+  `~/.config/freebuff-desktop/projects/*/desktop-v2.db` thread metadata in
+  read-only mode and recent device-operation activity, with the official
+  Freebuff app image.
+- Show a Freebuff quota tile with a full ring and **Unlimited**. Freebuff does
+  not store account limits in local files; the detail view explains that daily
+  hours, wallet balances and per-model session limits are managed in Freebuff
+  under **Settings → Billing**.
+- Add the **Freebuff monitoring** switch. Existing Codex, Claude Code and
+  OpenCode integrations are unchanged. Cloud Freebuff threads show recent local
+  device activity when the newest changed file belongs to their project.
+
 ## 2.0.2 — 2026-11-13
 
 - Bundle one macOS executable for Apple Silicon and Intel with its own Python

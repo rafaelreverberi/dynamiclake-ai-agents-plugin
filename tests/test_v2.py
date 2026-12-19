@@ -14,6 +14,8 @@ from unittest.mock import patch
 
 PACKAGE=Path(__file__).resolve().parents[1]/'AIAgents.dynamiclakeplugin'
 sys.path.insert(0,str(PACKAGE))
+# Keep tests away from the developer's real Freebuff Desktop databases.
+os.environ['FREEBUFF_HOME']=str(Path(tempfile.gettempdir())/'dynamiclake-ai-agents-freebuff-test-empty')
 import agent_models as models
 from agent_providers import IncrementalSession, LocalJSONLProvider, OpenCodeProvider, Timeline
 from agent_bridge import HookBridge, normalize_event
@@ -393,14 +395,14 @@ class PresentationTests(unittest.TestCase):
 
     def test_minimized_image_is_mandatory_even_with_old_logo_switch_off(self):
         p=Presentation(legacy)
-        for provider in ('claude','codex','opencode'):
+        for provider in ('claude','codex','opencode','freebuff'):
             for phase in ('tool','failed','permission','completed'):
                 m=p.activity(session(provider=provider,phase=phase),'create',{'showAgentLogos':False})
                 for surface in ('compactLiveActivity','extraLiveActivity','sneakPeek'):
                     self.assertEqual(m['surfaces'][surface]['leftSlot']['source'],'inlineData')
                 if phase!='tool':self.assertIn('rightSlot',m['surfaces']['sneakPeek'])
 
-    def test_three_remaining_rings_with_actual_logos_and_no_status_screen(self):
+    def test_four_remaining_rings_with_actual_logos_and_no_status_screen(self):
         p=Presentation(legacy);p.page='usage'
         q=models.AgentUsageSnapshot('codex','codex · 5-hour',38,updated_at=time.time())
         sent=[]
@@ -412,10 +414,10 @@ class PresentationTests(unittest.TestCase):
         components=[c for root in m['lake']['content'] for c in walk(root)]
         labels=[c.get('text','') for c in components]
         self.assertIn('62% left',labels)
-        self.assertEqual(labels.count('Unavailable'),2)
-        self.assertEqual(len([c for c in components if c.get('type')=='zstack']),3)
+        self.assertEqual(labels.count('Unavailable'),3)
+        self.assertEqual(len([c for c in components if c.get('type')=='zstack']),4)
         self.assertFalse(any(c.get('actionID')=='tab:diagnostics' for c in components))
-        self.assertEqual(len({m['asset']['id'] for m in sent}),6)
+        self.assertEqual(len({m['asset']['id'] for m in sent}),8)
 
     def test_quota_updates_reregister_only_changed_ring(self):
         p=Presentation(legacy);p.page='usage';sent=[]
@@ -432,8 +434,10 @@ class PresentationTests(unittest.TestCase):
     def test_usage_unavailable_never_zero(self):
         p=Presentation(legacy);p.page='usage'
         with patch.dict(os.environ,{'DYNAMICLAKE_PLUGIN_FEATURES':'lake,lakeLayout'}):m=p.lake([],[],[],{}, {})
-        labels=[c.get('text','') for tile in m['lake']['content'][1]['children'] for c in tile.get('children',[])]
-        self.assertEqual(labels.count('Unavailable'),3)
+        tiles=[child for row in m['lake']['content'] if row.get('type')=='hstack'
+               for child in row.get('children',[]) if child.get('type')=='vstack']
+        labels=[c.get('text','') for tile in tiles for c in tile.get('children',[])]
+        self.assertEqual(labels.count('Unavailable'),4)
         self.assertFalse(any('0%' in label for label in labels))
 
 
@@ -442,7 +446,7 @@ class ControllerTests(unittest.TestCase):
         self.c=Controller(legacy);self.sent=[];self.c.client.send=self.sent.append
         self.c.client.read_available=lambda timeout:[]
         self.c.bridge.start=lambda:None
-        self.c.usage.refresh=lambda enabled:None
+        self.c.usage.refresh=lambda enabled,**kwargs:None
 
     def test_two_sessions_deduplicate_and_independent_completion(self):
         a,b=session('a'),session('b')

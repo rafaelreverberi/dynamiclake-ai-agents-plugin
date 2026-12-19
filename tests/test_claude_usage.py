@@ -99,7 +99,7 @@ class ClaudeUsageTests(unittest.TestCase):
         c.bridge.start=lambda:None
         c.client.send=lambda message:None
         c.registry.collect=lambda values:{}
-        c.usage.refresh=lambda enabled:None
+        c.usage.refresh=lambda enabled,**kwargs:None
         with patch.object(legacy,'plugin_settings',return_value={'enableUsageTracking':True,'enableHooks':False,'interactiveApprovals':True}):
             c.refresh_sources()
         self.assertTrue(event.is_set())

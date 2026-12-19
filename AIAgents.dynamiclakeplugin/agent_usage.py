@@ -6,7 +6,7 @@ import shutil
 import subprocess
 import threading
 import time
-from agent_models import quota_snapshots
+from agent_models import AgentUsageSnapshot, quota_snapshots
 
 
 def read_codex_quota(timeout=12, cancel=None):
@@ -71,6 +71,9 @@ class UsageMonitor:
         self.last_attempt={'codex':-1000,'opencode':-1000}
         self.workers={}
         self.generation=0
+        self.provider_generation={'codex':0,'opencode':0}
+        self.provider_cancel={'codex':threading.Event(),'opencode':threading.Event()}
+        self.enabled_providers=set()
         self.cancel=threading.Event()
         self.lock=threading.Lock()
 
@@ -78,42 +81,75 @@ class UsageMonitor:
     def worker(self):
         return self.workers.get('codex')
 
-    def refresh(self,enabled,force=False,provider=None):
-        if not enabled:
+    def refresh(self,enabled,force=False,provider=None,providers=None):
+        selected = {'codex','claude','opencode','freebuff'} if providers is None else {
+            p for p in providers if p in ('codex','claude','opencode','freebuff')}
+        if not enabled or not selected:
             self.cancel.set()
+            for event in self.provider_cancel.values():event.set()
             with self.lock:
                 if self.health!='Disabled':self.generation+=1
                 self.snapshots=[];self.health='Disabled'
                 self.status={key:'Disabled' for key in self.status}
+                self.enabled_providers=set()
             return
         self.cancel.clear()
+        with self.lock:
+            previous=self.enabled_providers
+            for key in ('codex','opencode'):
+                if key in selected:
+                    if key not in previous:
+                        self.provider_cancel[key]=threading.Event()
+                        self.provider_generation[key]+=1
+                        self.last_attempt[key]=-1000
+                        self.snapshots=[v for v in self.snapshots if v.provider!=key]
+                else:
+                    if key in previous:
+                        self.provider_cancel[key].set()
+                        self.provider_generation[key]+=1
+                        self.last_attempt[key]=-1000
+                        self.snapshots=[v for v in self.snapshots if v.provider!=key]
+                    self.status[key]='Disabled'
+            self.enabled_providers=set(selected)
+            self.snapshots=[v for v in self.snapshots if v.provider!='freebuff']
+            if 'freebuff' in selected:
+                self.snapshots.append(AgentUsageSnapshot('freebuff','Session',None,None,time.time(),
+                                   'Freebuff · unlimited messages per session','Freebuff',unlimited=True))
         readers={'codex':read_codex_quota,'opencode':read_opencode_quota}
         for key,reader in readers.items():
+            if key not in selected:continue
             if provider and provider!=key:continue
             running=self.workers.get(key)
             if running and running.is_alive():continue
             if not force and time.monotonic()-self.last_attempt[key]<300:continue
             self.last_attempt[key]=time.monotonic()
-            generation=self.generation
-            def work(key=key,reader=reader,generation=generation):
+            generation=(self.generation,self.provider_generation[key])
+            cancel=self.provider_cancel[key]
+            def work(key=key,reader=reader,generation=generation,cancel=cancel):
                 try:
-                    values=reader(cancel=self.cancel)
+                    values=reader(cancel=cancel)
                     with self.lock:
-                        if generation==self.generation:
+                        if generation==(self.generation,self.provider_generation[key]) and key in self.enabled_providers:
                             self.snapshots=[v for v in self.snapshots if v.provider!=key]+values
                             self.status[key]='Connected' if values else 'No quota data returned'
                 except FileNotFoundError:
-                    if generation==self.generation:self.status[key]='CLI not installed'
+                    if generation==(self.generation,self.provider_generation[key]) and key in self.enabled_providers:
+                        self.status[key]='CLI not installed'
                 except (OSError,ValueError,TimeoutError):
-                    if generation==self.generation:self.status[key]='Usage unavailable; check sign-in or CLI version'
+                    if generation==(self.generation,self.provider_generation[key]) and key in self.enabled_providers:
+                        self.status[key]='Usage unavailable; check sign-in or CLI version'
             self.status[key]='Checking usage…'
             worker=threading.Thread(target=work,daemon=True)
             self.workers[key]=worker;worker.start()
         self.health='Account usage'
 
     def close(self):
-        with self.lock:self.generation+=1
+        with self.lock:
+            self.generation+=1
+            self.snapshots=[]
+            self.enabled_providers=set()
         self.cancel.set()
+        for event in self.provider_cancel.values():event.set()
         for worker in self.workers.values():
             if worker.is_alive():worker.join(timeout=2)
 

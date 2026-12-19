@@ -1,8 +1,13 @@
-# Privacy — 2.0
+# Privacy — 2.2.1
 
-Activity monitoring reads local Codex and Claude session metadata and OpenCode
-SQLite in read-only mode. It sends normalized status to DynamicLake's
-user-local socket. Optional approval integrations require explicit installation. No telemetry,
+Activity monitoring reads local Codex and Claude session metadata, OpenCode
+SQLite in read-only mode, and Freebuff Desktop's local thread database (read-only
+SQLite) plus recent device-operation metadata (JSON files). **Show Claude activity**,
+**Show Codex activity**, **Show OpenCode activity** and **Show Freebuff activity**
+exclude a disabled agent from local reads, quota requests, setup cards and UI
+payloads; existing optional provider hooks may remain installed, but their events
+are ignored while the agent is off. The plugin sends normalized
+status to DynamicLake's user-local socket. Optional approval integrations require explicit installation. No telemetry,
 analytics, remote assets, transcript database, persistent event history or log file.
 No Full Disk Access, Accessibility, screen automation or account-cookie scraping.
 
@@ -12,6 +17,8 @@ responses, environment variables, terminal output and tokens/credentials are not
 included in normal UI payloads. Session IDs are hashed for activity identities;
 normalized session metadata is kept in memory. Session parsers necessarily read
 bounded local JSONL/SQLite content to extract state, then discard raw records.
+Freebuff command text, stdout, file patches and credentials are not forwarded;
+only normalized status, basenames, edit counts and timing are kept in memory.
 Hook clients strip prompt/output/email/transcript fields before local IPC.
 
 **Explicit exceptions:** opting into interactive review exposes the entire
@@ -32,6 +39,10 @@ custom status line by refusing replacement. OpenCode usage is read through its o
 without opening auth stores. It may contact OpenCode services and manage its own
 normal caches/credential refresh. The private standalone CLI server is bounded
 and cleaned up; the user’s managed background service is not reconfigured.
+Freebuff usage is a fixed **Unlimited** snapshot based on Freebuff's published
+session allowance; it makes no network request, reads no credentials and does
+not call Freebuff's local orchestrator API. Daily hours, wallet balances and
+per-model session limits are managed in Freebuff and are not read from local files.
 
 Opt-in hook installation writes provider configuration and private exact backups;
 those backups can include the user's pre-existing sensitive configuration. They
@@ -45,7 +56,8 @@ IPC trust boundary: a plugin cannot protect itself from all software acting as t
 same macOS user. Avoid public screenshots of private permission details.
 
 The gear-button setup changes Claude or Codex configuration only after showing a preview
-and receiving an explicit Connect/Remove action. Setup introspection publishes
+and receiving an explicit Connect/Remove action. Freebuff setup only opens the app
+or its public limit guide and changes no configuration. Setup introspection publishes
 only whether this plugin’s entries or a custom display exist, never configuration
 contents. Development tests use temporary configurations. Free-model usage is not
 estimated, and per-model budgets are not exposed as generic account percentages.

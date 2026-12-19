@@ -71,7 +71,7 @@ def main(work: Path) -> int:
     require(f"## {version} " in (ROOT / "CHANGELOG.md").read_text(), "Changelog lacks this version")
     settings = manifest.get("settings", [])
     require(len(settings) <= 24 and len({s['id'] for s in settings}) == len(settings), "Invalid settings count or duplicate IDs")
-    require({"enableOpenCode", "enableHooks", "interactiveApprovals", "enableUsageTracking", "codexLogo", "claudeLogo"} <= {s['id'] for s in settings}, "Missing settings")
+    require({"showCodexActivity", "showClaudeActivity", "showOpenCodeActivity", "showFreebuffActivity", "enableHooks", "interactiveApprovals", "enableUsageTracking", "codexLogo", "claudeLogo"} <= {s['id'] for s in settings}, "Missing settings")
     require(manifest.get("lake", {}).get("size") == "big", "Missing full lake declaration")
     for setting_id, choices, default in (
         ("codexLogo", {"ChatGPT", "Codex"}, "Codex"),
@@ -86,7 +86,7 @@ def main(work: Path) -> int:
     require(icon.is_file() and icon.stat().st_size <= MAX_ICON_BYTES, "Package icon is missing or too large")
     for source in PACKAGE.glob("*.py"):
         compile(source.read_bytes(), str(source), "exec")
-    for name in ("chatgpt.png", "codex.png", "claude.png", "claude-code.png", "opencode.png"):
+    for name in ("chatgpt.png", "codex.png", "claude.png", "claude-code.png", "opencode.png", "freebuff.png"):
         path = PACKAGE / "logos" / name
         require(path.is_file(), f"Missing logo: {name}")
         data = path.read_bytes()
